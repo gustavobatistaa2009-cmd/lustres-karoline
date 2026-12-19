@@ -357,6 +357,28 @@ input.ci.error{border-color:var(--red)!important;background:var(--red-lt)!import
 .tab-tot-card.total .tab-tot-val{color:var(--gold-dk);font-size:1.25rem}
 .tab-tot-sub{font-size:.68rem;color:var(--ink-m)}
 
+/* ── FINANCEIRO / DRE ── */
+.dre-card{background:#fff;border:1px solid var(--border);border-radius:var(--r);overflow:hidden;margin-bottom:16px}
+.dre-row{display:grid;grid-template-columns:1fr auto auto;align-items:center;padding:11px 20px;border-bottom:1px solid var(--border);gap:12px}
+.dre-row:last-child{border-bottom:none}
+.dre-row.subtotal{background:var(--paper);font-weight:600}
+.dre-row.result-pos{background:#f0fdf4;border-top:2px solid var(--green)}
+.dre-row.result-neg{background:#fef2f2;border-top:2px solid #ef4444}
+.dre-label{font-size:.88rem;color:var(--ink)}
+.dre-value{font-size:.92rem;font-weight:600;text-align:right;white-space:nowrap;min-width:120px}
+.dre-pct{font-size:.78rem;color:var(--muted);text-align:right;min-width:52px}
+.dre-row.section-header{background:var(--paper);padding:7px 20px}
+.dre-row.section-header .dre-label{font-size:.68rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.dre-resultado{font-size:1.05rem;font-weight:700}
+.fin-cfg-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+@media(max-width:600px){.fin-cfg-grid{grid-template-columns:1fr}}
+.fin-cfg-card{background:#fff;border:1px solid var(--border);border-radius:var(--r);padding:16px}
+.fin-cost-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.fin-cost-row .form-in.lbl{flex:2}
+.fin-cost-row .form-in.val{flex:1;max-width:130px}
+.fin-cost-btn{background:none;border:none;cursor:pointer;color:var(--muted);font-size:1rem;padding:4px 6px;border-radius:4px}
+.fin-cost-btn:hover{color:#ef4444;background:#fef2f2}
+
 /* ── GAME PAGE ── */
 .game-comp-card{background:var(--ink);border-radius:var(--r);overflow:hidden;box-shadow:var(--shadow-lg);margin-bottom:4px}
 .game-comp-hdr{padding:20px 24px;display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid rgba(255,255,255,.06)}
@@ -433,6 +455,7 @@ input.ci.error{border-color:var(--red)!important;background:var(--red-lt)!import
   <nav class="sb-nav">
     <div class="nav-lbl">Visão Geral</div>
     <div class="nav-item active" onclick="goTo('dashboard')"><span class="nav-icon">📊</span>Dashboard</div>
+    <div class="nav-item" onclick="goTo('financeiro')"><span class="nav-icon">💰</span>Financeiro</div>
     <div class="nav-item" onclick="goTo('ranking')"><span class="nav-icon">🏅</span>Ranking Comercial</div>
     <div class="nav-lbl">Entrada de Dados</div>
     <div class="nav-item" onclick="goTo('comercial')"><span class="nav-icon">🏆</span>Time Comercial</div>
@@ -562,6 +585,13 @@ input.ci.error{border-color:var(--red)!important;background:var(--red-lt)!import
       <div class="card"><div class="tbl-wrap"><table><thead><tr><th>Data</th><th>Dia</th><th>Faturamento (R$)</th><th>Meta Diária</th><th>Saldo</th><th>% Meta</th></tr></thead><tbody id="lojaTb"></tbody></table></div></div>
     </div>
 
+    <!-- FINANCEIRO -->
+    <div class="page" id="page-financeiro">
+      <div class="sec">DRE — Resultado do Mês</div>
+      <div id="dreEl"></div>
+      <div class="sec" style="margin-top:24px">⚙️ Configurações Financeiras</div>
+      <div id="finCfgEl"></div>
+    </div>
 
     <!-- GAMIFICAÇÃO -->
     <div class="page" id="page-game">
@@ -880,7 +910,8 @@ const S={
     premio_semana:'',
     criterio_semana:'faturamento',
   },
-  dias:[],data:{},dirty:false
+  dias:[],data:{},dirty:false,
+  fin:{cmv_pct:46,tax_pct:11.5,comm_pct:0,card_pct:0,fixed:[],varOther:[]}
 };
 const FERIADOS={'2026-05-01':1,'2026-06-04':1};
 const DPT=['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
@@ -985,7 +1016,7 @@ function setSave(state){
 }
 
 // NAV
-const TITLES={dashboard:'Dashboard',ranking:'Ranking Comercial',game:'Gamificação',comercial:'Time Comercial',site:'Site & Mídia Paga',loja:'Loja Física',config:'Configurações'};
+const TITLES={dashboard:'Dashboard',financeiro:'Financeiro',ranking:'Ranking Comercial',game:'Gamificação',comercial:'Time Comercial',site:'Site & Mídia Paga',loja:'Loja Física',config:'Configurações'};
 function goTo(pg){
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
@@ -993,6 +1024,7 @@ function goTo(pg){
   document.querySelector(`[onclick="goTo('${pg}')"]`).classList.add('active');
   document.getElementById('pgTitle').textContent=TITLES[pg];
   if(pg==='dashboard')renderDash();
+  if(pg==='financeiro')renderFinanceiro();
   if(pg==='ranking')renderRanking();
   if(pg==='game')renderGame();
   if(pg==='comercial')renderComercial();
@@ -1481,6 +1513,114 @@ function openPanel(id){
 }
 function closePanel(e){if(!e||e.target===document.getElementById('panelOv'))document.getElementById('panelOv').classList.remove('open')}
 
+// ── FINANCEIRO ───────────────────────────────────────────────
+function renderFinanceiro(){
+  renderDRE();
+  renderFinConfig();
+}
+
+function renderDRE(){
+  const t=totals();
+  const fat=t.fg;
+  const f=S.fin;
+  const cmv=fat*f.cmv_pct/100;
+  const gross=fat-cmv;
+  const tax=fat*f.tax_pct/100;
+  const comm=fat*f.comm_pct/100;
+  const card=fat*f.card_pct/100;
+  const inv=t.inv;
+  const fixedTot=f.fixed.reduce((s,x)=>s+parseFloat(x.value||0),0);
+  const varTot=f.varOther.reduce((s,x)=>s+parseFloat(x.value||0),0);
+  const result=gross-tax-comm-card-inv-fixedTot-varTot;
+  const isProfit=result>=0;
+  const pct=v=>fat>0?`${(v/fat*100).toFixed(1)}%`:'—';
+  const row=(lbl,val,cls='')=>`<div class="dre-row ${cls}"><span class="dre-label">${lbl}</span><span class="dre-value" style="color:${val>=0?'var(--green)':'#ef4444'}">${BRL(Math.abs(val))}</span><span class="dre-pct">${pct(Math.abs(val))}</span></div>`;
+  const rowN=(lbl,val,cls='')=>`<div class="dre-row ${cls}"><span class="dre-label">${lbl}</span><span class="dre-value" style="color:#ef4444">- ${BRL(val)}</span><span class="dre-pct">${pct(val)}</span></div>`;
+  const html=`<div class="dre-card">
+<div class="dre-row section-header"><span class="dre-label">Composição do Resultado — ${S.month}</span><span></span><span></span></div>
+<div class="dre-row"><span class="dre-label">Receita Bruta</span><span class="dre-value" style="color:var(--green)">${BRL(fat)}</span><span class="dre-pct">100%</span></div>
+${rowN(`(-) CMV (${f.cmv_pct}%)`,cmv)}
+<div class="dre-row subtotal"><span class="dre-label">= Margem Bruta</span><span class="dre-value">${BRL(gross)}</span><span class="dre-pct">${pct(gross)}</span></div>
+<div class="dre-row section-header"><span class="dre-label">Despesas</span><span></span><span></span></div>
+${rowN(`(-) Impostos — Simples Nacional (${f.tax_pct}%)`,tax)}
+${f.comm_pct>0?rowN(`(-) Comissões (${f.comm_pct}%)`,comm):''}
+${f.card_pct>0?rowN(`(-) Taxa Cartão (${f.card_pct}%)`,card):''}
+${rowN('(-) Investimento em Mídia',inv)}
+${f.fixed.map(x=>rowN(`(-) ${x.label||'Despesa fixa'}`,parseFloat(x.value||0))).join('')}
+${f.varOther.map(x=>rowN(`(-) ${x.label||'Despesa variável'}`,parseFloat(x.value||0))).join('')}
+<div class="dre-row ${isProfit?'result-pos':'result-neg'}">
+  <span class="dre-label dre-resultado">${isProfit?'✅':'❌'} RESULTADO</span>
+  <span class="dre-value dre-resultado" style="color:${isProfit?'var(--green)':'#ef4444'}">${BRL(result)}</span>
+  <span class="dre-pct" style="color:${isProfit?'var(--green)':'#ef4444'};font-weight:600">${pct(result)}</span>
+</div>
+</div>`;
+  const el=document.getElementById('dreEl');if(el)el.innerHTML=html;
+}
+
+function renderFinConfig(){
+  const f=S.fin;
+  const listHtml=(type)=>{
+    const list=f[type];
+    if(!list||list.length===0) return '<div style="color:var(--muted);font-size:.82rem;padding:4px 0">Nenhuma despesa cadastrada.</div>';
+    return list.map((x,i)=>`<div class="fin-cost-row">
+<input class="form-in lbl" type="text" placeholder="Descrição" value="${x.label||''}" onchange="finUpdateCost('${type}',${i},'label',this.value)">
+<input class="form-in val" type="number" step="0.01" placeholder="R$" value="${x.value||''}" onchange="finUpdateCost('${type}',${i},'value',this.value)">
+<button class="fin-cost-btn" onclick="finRemoveCost('${type}',${i})">🗑️</button>
+</div>`).join('');
+  };
+  const html=`<div class="fin-cfg-grid">
+<div class="fin-cfg-card">
+  <div style="font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--gold-dk);margin-bottom:12px">Percentuais Automáticos</div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    <div><label class="form-lbl">CMV % da receita</label><input class="form-in" type="number" step="0.1" id="fin-cmv" value="${f.cmv_pct}" onchange="finSave()"></div>
+    <div><label class="form-lbl">Simples Nacional %</label><input class="form-in" type="number" step="0.1" id="fin-tax" value="${f.tax_pct}" onchange="finSave()"></div>
+    <div><label class="form-lbl">Comissões %</label><input class="form-in" type="number" step="0.1" id="fin-comm" value="${f.comm_pct}" onchange="finSave()"></div>
+    <div><label class="form-lbl">Taxa Cartão %</label><input class="form-in" type="number" step="0.1" id="fin-card" value="${f.card_pct}" onchange="finSave()"></div>
+  </div>
+</div>
+<div class="fin-cfg-card">
+  <div style="font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--gold-dk);margin-bottom:12px">Despesas Fixas Mensais</div>
+  <div id="finFixedList">${listHtml('fixed')}</div>
+  <button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="finAddCost('fixed')">+ Adicionar</button>
+</div>
+</div>
+<div class="fin-cfg-card" style="margin-bottom:12px">
+  <div style="font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--gold-dk);margin-bottom:12px">Outras Despesas do Mês</div>
+  <div id="finVarList">${listHtml('varOther')}</div>
+  <button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="finAddCost('varOther')">+ Adicionar</button>
+</div>
+<div style="font-size:.75rem;color:var(--muted);padding:4px 0 8px">
+  💡 CMV aproximado baseado no markup médio de 110–131%. Conforme os preços de custo forem cadastrados no Tiny, o valor será refinado.
+</div>`;
+  const el=document.getElementById('finCfgEl');if(el)el.innerHTML=html;
+}
+
+function finSave(){
+  S.fin.cmv_pct=parseFloat(document.getElementById('fin-cmv')?.value||46);
+  S.fin.tax_pct=parseFloat(document.getElementById('fin-tax')?.value||11.5);
+  S.fin.comm_pct=parseFloat(document.getElementById('fin-comm')?.value||0);
+  S.fin.card_pct=parseFloat(document.getElementById('fin-card')?.value||0);
+  localStorage.setItem('lk_fin',JSON.stringify(S.fin));
+  renderDRE();
+}
+function finAddCost(type){
+  if(!S.fin[type])S.fin[type]=[];
+  S.fin[type].push({label:'',value:0});
+  localStorage.setItem('lk_fin',JSON.stringify(S.fin));
+  renderFinanceiro();
+}
+function finRemoveCost(type,i){
+  S.fin[type].splice(i,1);
+  localStorage.setItem('lk_fin',JSON.stringify(S.fin));
+  renderFinanceiro();
+}
+function finUpdateCost(type,i,field,val){
+  if(!S.fin[type]||!S.fin[type][i])return;
+  S.fin[type][i][field]=field==='value'?parseFloat(val||0):val;
+  localStorage.setItem('lk_fin',JSON.stringify(S.fin));
+  renderDRE();
+}
+
 // DIRTY / SAVE
 function markDirty(){
   S.dirty=true;setSave('pending');
@@ -1515,6 +1655,7 @@ function loadLocal(){
   const d=localStorage.getItem('lk_d_'+S.month);if(d)S.data=JSON.parse(d);
   const m=localStorage.getItem('lk_m');if(m)S.metas={...S.metas,...JSON.parse(m)};
   const g=localStorage.getItem('lk_g');if(g)S.game={...S.game,...JSON.parse(g)};
+  const fin=localStorage.getItem('lk_fin');if(fin)S.fin={...S.fin,...JSON.parse(fin)};
 }
 window.addEventListener('beforeunload',e=>{if(S.dirty){e.preventDefault();e.returnValue=''}});
 
@@ -1932,6 +2073,8 @@ async function init(){
   if(loaded){
     // Clear any local data that might conflict
     localStorage.removeItem('lk_d_'+S.month);
+    // Always load fin config from local (not in Supabase)
+    const finLocal=localStorage.getItem('lk_fin');if(finLocal)S.fin={...S.fin,...JSON.parse(finLocal)};
     syncCfgFields();
     renderDash();
     toast('Dados sincronizados!','ok');
