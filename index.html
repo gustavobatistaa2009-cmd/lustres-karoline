@@ -410,7 +410,7 @@ function copyFromPrev(prevMonth,curMonth){
   const prev=S.custos[prevMonth];if(!prev)return;
   const fresh=defaultCustos();
   if(prev.folha)fresh.folha=prev.folha.map(e=>({...e,comissao:0,ferias:0}));
-  OTHER_CATS.forEach(cat=>{if(prev[cat.id])fresh[cat.id]=prev[cat.id].map(x=>({...x}));});
+  ['ocupacao','utilidades','encargos','sistemas'].forEach(id=>{if(prev[id])fresh[id]=prev[id].map(x=>({...x}));});
   S.custos[curMonth]=fresh;saveMonth(curMonth);
   document.getElementById('copyPrevBar').innerHTML='';renderDRE();
 }
@@ -442,7 +442,7 @@ function renderDRE(){
   document.getElementById('dreSubTitle').textContent=monthLabel(month);
   const[py,pm]=month.split('-').map(Number),pd=new Date(py,pm-2,1);
   const prevMonth=`${pd.getFullYear()}-${String(pd.getMonth()+1).padStart(2,'0')}`;
-  document.getElementById('copyPrevBar').innerHTML=S.custos[prevMonth]?`
+  document.getElementById('copyPrevBar').innerHTML=(S.saved[prevMonth]&&!S.saved[month])?`
 <div class="copy-prev-bar">
   <span>Copiar equipe e custos fixos de ${monthLabel(prevMonth)}?</span>
   <button onclick="copyFromPrev('${prevMonth}','${month}')">📋 Copiar</button>
