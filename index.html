@@ -218,6 +218,7 @@ async function tinyFetch(endpoint,params={}){
   if(!res.ok)throw new Error('Tiny proxy '+res.status);
   return res.json();
 }
+const REV_EXCLUDE=new Set(['Cancelado','Em aberto']);
 async function loadTinyRevenue(month){
   const[y,m]=month.split('-');
   const dim=new Date(y,m,0).getDate();
@@ -225,7 +226,7 @@ async function loadTinyRevenue(month){
   let total=0,page=1;
   while(true){
     const d=await tinyFetch('pedidos.pesquisa.php',{dataInicial:di,dataFinal:df,pagina:page});
-    const pedidos=d.retorno?.pedidos||[];
+    const pedidos=(d.retorno?.pedidos||[]).filter(p=>!REV_EXCLUDE.has(p.pedido?.situacao));
     total+=pedidos.reduce((s,p)=>s+parseFloat(p.pedido?.valor||0),0);
     const np=parseInt(d.retorno?.numero_paginas||1);
     if(page>=np)break;page++;
@@ -251,17 +252,20 @@ const DEFAULT_FOLHA=[
 const OTHER_CATS=[
   {id:'ocupacao',   label:'Ocupação',           icon:'🏢', items:['Aluguel','Condomínio / IPTU']},
   {id:'utilidades', label:'Utilidades',          icon:'⚡', items:['Energia Elétrica','Internet / Telefone','Água e Esgoto']},
+  {id:'encargos',   label:'Encargos & Benefícios',icon:'🩺', items:['FGTS','INSS / DARF','Plano de Saúde','Plano Odontológico','Sindicato']},
+  {id:'comercial',  label:'Comissões de Parceiros (RT)',icon:'🤝', items:['RT Arquitetos / Designers']},
   {id:'marketing',  label:'Marketing & Mídia',   icon:'📣', items:['Facebook / Instagram Ads','Google Ads']},
   {id:'logistica',  label:'Logística',           icon:'📦', items:['Frete de Vendas','Embalagens / Materiais']},
   {id:'sistemas',   label:'Sistemas & TI',       icon:'💻', items:['ERP (Olist / Tiny)','Plataformas E-commerce']},
   {id:'admin',      label:'Administrativo',      icon:'📋', items:['Contabilidade / Contador','Material de Escritório','Seguros','Manutenção']},
+  {id:'cartoes',    label:'Cartões Corporativos',icon:'💳', items:[]},
   {id:'financeiro', label:'Despesas Financeiras',icon:'🏦', items:['Taxa Cartão de Crédito (MDR)','Tarifas Bancárias','Juros e Encargos']},
 ];
 
 function todayMonth(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
 
 function defaultCustos(){
-  const c={devolucoes:0,descontos:0,folha:DEFAULT_FOLHA.map(e=>({...e}))};
+  const c={devolucoes:0,descontos:0,folha:DEFAULT_FOLHA.map(e=>({...e})),impostos_itens:[],cmv_itens:[],fora_dre:[]};
   OTHER_CATS.forEach(cat=>{c[cat.id]=cat.items.map(label=>({label,value:0}));});
   return c;
 }
@@ -275,6 +279,9 @@ function BRL(v){return 'R$ '+(v||0).toLocaleString('pt-BR',{minimumFractionDigit
 function pct(v,base){return base>0?((v/base)*100).toFixed(1)+'%':'—';}
 function folhaTotal(f){return(f||[]).reduce((s,e)=>s+(+e.salario||0)+(+e.comissao||0)+(+e.vt||0)+(+e.ferias||0),0);}
 function folhaSub(f,field){return(f||[]).reduce((s,e)=>s+(+e[field]||0),0);}
+function sumItems(a){return(a||[]).reduce((s,x)=>s+(+x.value||0),0);}
+function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');}
+const LIVE_CATS=new Set(['impostos_itens','cmv_itens','fora_dre']);
 
 // ── CALCULATIONS ─────────────────────────────────────────────
 function calcDRE(month){
@@ -282,8 +289,10 @@ function calcDRE(month){
   const recBruta=S.revenue[month]||0;
   const devolucoes=+c.devolucoes||0,descontos=+c.descontos||0;
   const recLiquida=recBruta-devolucoes-descontos;
-  const impostos=recBruta*S.config.tax_pct/100;
-  const cmv=recBruta*S.config.cmv_pct/100;
+  const impEst=recBruta*S.config.tax_pct/100,impReal=sumItems(c.impostos_itens);
+  const cmvEst=recBruta*S.config.cmv_pct/100,cmvReal=sumItems(c.cmv_itens);
+  const impostos=impReal>0?impReal:impEst;
+  const cmv=cmvReal>0?cmvReal:cmvEst;
   const lucroBruto=recLiquida-impostos-cmv;
   const catTotals={};
   let despOpTotal=0;
@@ -297,7 +306,8 @@ function calcDRE(month){
   const despFin=(c.financeiro||[]).reduce((s,x)=>s+(+x.value||0),0);
   catTotals.financeiro=despFin;
   const resultado=ebitda-despFin;
-  return{recBruta,devolucoes,descontos,recLiquida,impostos,cmv,lucroBruto,despOpTotal,ebitda,despFin,resultado,catTotals};
+  const foraDre=sumItems(c.fora_dre),resultadoCaixa=resultado-foraDre;
+  return{recBruta,devolucoes,descontos,recLiquida,impostos,impEst,impReal,cmv,cmvEst,cmvReal,lucroBruto,despOpTotal,ebitda,despFin,resultado,foraDre,resultadoCaixa,catTotals};
 }
 
 // ── SAVE / LOAD ───────────────────────────────────────────────
@@ -307,18 +317,23 @@ function saveMonth(month){
   sbSave(key,S.custos[month]);
 }
 function saveConfig(){localStorage.setItem('fin_config',JSON.stringify(S.config));sbSave('fin_config',S.config);}
-function saveRevCache(month,val){localStorage.setItem('fin_rev_'+month,JSON.stringify(val));}
-function loadRevCache(month){const v=localStorage.getItem('fin_rev_'+month);if(v!==null){S.revenue[month]=JSON.parse(v);return true;}return false;}
+// v2: receita sem pedidos cancelados/em aberto; invalida caches antigos
+function saveRevCache(month,val){const k='fin_rev2_'+month;localStorage.setItem(k,JSON.stringify(val));sbSave(k,val);}
+async function loadRevCache(month){
+  const k='fin_rev2_'+month,v=localStorage.getItem(k);
+  if(v!==null){S.revenue[month]=JSON.parse(v);return true;}
+  const sbVal=await sbLoad(k);
+  if(sbVal!==null){S.revenue[month]=+sbVal;localStorage.setItem(k,JSON.stringify(+sbVal));return true;}
+  return false;
+}
 async function loadMonth(month){
-  const key='fin_custos_'+month,lsVal=localStorage.getItem(key);
-  if(lsVal){
-    S.custos[month]={...defaultCustos(),...JSON.parse(lsVal)};
+  const key='fin_custos_'+month;
+  const raw=(await sbLoad(key))??JSON.parse(localStorage.getItem(key)||'null');
+  if(raw){
+    S.custos[month]={...defaultCustos(),...raw};
     if(!S.custos[month].folha)S.custos[month].folha=DEFAULT_FOLHA.map(e=>({...e}));
-    return;
-  }
-  const sbVal=await sbLoad(key);
-  if(sbVal){S.custos[month]={...defaultCustos(),...sbVal};if(!S.custos[month].folha)S.custos[month].folha=DEFAULT_FOLHA.map(e=>({...e}));localStorage.setItem(key,JSON.stringify(S.custos[month]));}
-  else S.custos[month]=defaultCustos();
+    localStorage.setItem(key,JSON.stringify(S.custos[month]));
+  }else S.custos[month]=defaultCustos();
 }
 
 // ── NAVIGATION ───────────────────────────────────────────────
@@ -372,6 +387,7 @@ function updateItem(catId,idx,field,val){
   const c=getCustos(S.month);if(!c[catId]||!c[catId][idx])return;
   c[catId][idx][field]=field==='value'?parseFloat(val||0):val;
   saveMonth(S.month);
+  if(LIVE_CATS.has(catId)){if(field==='value')renderDRE();return;}
   const dre=calcDRE(S.month),base=dre.recBruta,tot=dre.catTotals[catId]||0;
   const sec=document.getElementById('cat-sec-'+catId);
   if(sec){const th=sec.querySelector('.dre-sh-total'),tp=sec.querySelector('.dre-sh-pct');
@@ -387,7 +403,22 @@ function copyFromPrev(prevMonth,curMonth){
   document.getElementById('copyPrevBar').innerHTML='';renderDRE();
 }
 
-let expandedCats=new Set(['pessoal','ocupacao','utilidades','marketing','logistica','sistemas','admin','financeiro']);
+let expandedCats=new Set(['pessoal','ocupacao','utilidades','encargos','comercial','marketing','logistica','sistemas','admin','financeiro','fora_dre']);
+function itemRows(catId,items,base){
+  return (items||[]).map((item,i)=>`<div class="dre-row">
+    <div class="dre-row-label"><input class="lbl" type="text" value="${esc(item.label)}" placeholder="Descrição" onchange="updateItem('${catId}',${i},'label',this.value)"></div>
+    <input class="val" type="number" step="0.01" value="${item.value||''}" placeholder="0,00" onchange="updateItem('${catId}',${i},'value',this.value)">
+    <span style="font-size:.75rem;color:var(--muted);min-width:46px;text-align:right">${pct(item.value||0,base)}</span>
+    <button class="dre-row-del" onclick="removeItem('${catId}',${i})">✕</button>
+  </div>`).join('')+`<div class="dre-add-btn" onclick="addItem('${catId}')">+ Adicionar item</div>`;
+}
+function estRow(label,val,base,unused){
+  return `<div class="dre-fixed-row">
+    <span class="dre-fixed-label"${unused?' style="color:var(--muted)"':''}>${label}</span>
+    <span class="dre-fixed-val${unused?'':' red'}"${unused?' style="color:var(--muted);text-decoration:line-through"':''}>- ${BRL(val)}</span>
+    <span class="dre-fixed-pct">${pct(val,base)}</span>
+  </div>`;
+}
 function toggleCat(id){
   if(expandedCats.has(id))expandedCats.delete(id);else expandedCats.add(id);
   const sec=document.getElementById('cat-sec-'+id);if(sec)sec.classList.toggle('open',expandedCats.has(id));
@@ -435,32 +466,27 @@ function renderDRE(){
 <div class="dre-subtotal"><span class="dre-st-label">= Receita Líquida</span><span class="dre-st-val">${BRL(dre.recLiquida)}</span><span class="dre-st-pct">${pct(dre.recLiquida,base)}</span></div>`;
 
   // IMPOSTOS
-  html+=`<div class="dre-section" id="cat-sec-impostos">
+  html+=`<div class="dre-section${expandedCats.has('impostos')?' open':''}" id="cat-sec-impostos">
 <div class="dre-section-header" onclick="toggleCat('impostos')">
   <div class="dre-sh-left"><span class="dre-sh-icon">🏛️</span><span class="dre-sh-label">Deduções Fiscais</span></div>
   <div class="dre-sh-right"><span class="dre-sh-total red">- ${BRL(dre.impostos)}</span><span class="dre-sh-pct">${pct(dre.impostos,base)}</span><span class="dre-sh-toggle">›</span></div>
 </div>
 <div class="dre-body">
-  <div class="dre-fixed-row">
-    <span class="dre-fixed-label">(-) Simples Nacional (${S.config.tax_pct}% sobre receita bruta)</span>
-    <span class="dre-fixed-val red">- ${BRL(dre.impostos)}</span>
-    <span class="dre-fixed-pct">${pct(dre.impostos,base)}</span>
-  </div>
+  ${estRow(`${dre.impReal>0?'Estimativa (não usada)':'(-) Simples Nacional estimado'} — ${S.config.tax_pct}% sobre receita bruta`,dre.impEst,base,dre.impReal>0)}
+  ${itemRows('impostos_itens',c.impostos_itens,base)}
+  <div style="padding:8px 18px;font-size:.75rem;color:var(--muted)">💡 Lance aqui o DAS do mês para substituir a estimativa.</div>
 </div></div>`;
 
   // CMV
-  html+=`<div class="dre-section" id="cat-sec-cmv">
+  html+=`<div class="dre-section${expandedCats.has('cmv')?' open':''}" id="cat-sec-cmv">
 <div class="dre-section-header" onclick="toggleCat('cmv')">
-  <div class="dre-sh-left"><span class="dre-sh-icon">📦</span><span class="dre-sh-label">CMV — Custo das Mercadorias</span></div>
+  <div class="dre-sh-left"><span class="dre-sh-icon">📦</span><span class="dre-sh-label">CMV — ${dre.cmvReal>0?'Compras pagas no mês':'Custo das Mercadorias'}</span></div>
   <div class="dre-sh-right"><span class="dre-sh-total red">- ${BRL(dre.cmv)}</span><span class="dre-sh-pct">${pct(dre.cmv,base)}</span><span class="dre-sh-toggle">›</span></div>
 </div>
 <div class="dre-body">
-  <div class="dre-fixed-row">
-    <span class="dre-fixed-label">(-) CMV estimado (${S.config.cmv_pct}% da receita bruta)</span>
-    <span class="dre-fixed-val red">- ${BRL(dre.cmv)}</span>
-    <span class="dre-fixed-pct">${pct(dre.cmv,base)}</span>
-  </div>
-  <div style="padding:8px 18px;font-size:.75rem;color:var(--muted)">💡 Baseado no markup 110–131%. Ajuste o % em Configurações.</div>
+  ${estRow(`${dre.cmvReal>0?'Estimativa por markup (não usada)':'(-) CMV estimado'} — ${S.config.cmv_pct}% da receita bruta`,dre.cmvEst,base,dre.cmvReal>0)}
+  ${itemRows('cmv_itens',c.cmv_itens,base)}
+  <div style="padding:8px 18px;font-size:.75rem;color:var(--muted)">💡 Fornecedores pagos no mês (regime de caixa) substituem a estimativa. Sem itens, vale o % de Configurações.</div>
 </div></div>
 <div class="dre-subtotal" style="background:#EFF6FF;border-top:2px solid #3B82F6">
   <span class="dre-st-label" style="color:#1D4ED8">= Lucro Bruto</span>
@@ -538,13 +564,7 @@ ${folha.map((e,i)=>{
   <div class="dre-sh-right"><span class="dre-sh-total${catTot>0?' red':''}">${catTot>0?'- ':''}${BRL(catTot)}</span><span class="dre-sh-pct">${pct(catTot,base)}</span><span class="dre-sh-toggle">›</span></div>
 </div>
 <div class="dre-body">
-  ${items.map((item,i)=>`<div class="dre-row">
-    <div class="dre-row-label"><input class="lbl" type="text" value="${item.label||''}" placeholder="Descrição" onchange="updateItem('${cat.id}',${i},'label',this.value)"></div>
-    <input class="val" type="number" step="0.01" value="${item.value||''}" placeholder="0,00" onchange="updateItem('${cat.id}',${i},'value',this.value)">
-    <span style="font-size:.75rem;color:var(--muted);min-width:46px;text-align:right">${pct(item.value||0,base)}</span>
-    <button class="dre-row-del" onclick="removeItem('${cat.id}',${i})">✕</button>
-  </div>`).join('')}
-  <div class="dre-add-btn" onclick="addItem('${cat.id}')">+ Adicionar item</div>
+  ${itemRows(cat.id,items,base)}
 </div></div>`;
   });
 
@@ -558,13 +578,7 @@ ${folha.map((e,i)=>{
   <div class="dre-sh-right"><span class="dre-sh-total${dre.despFin>0?' red':''}">${dre.despFin>0?'- ':''}${BRL(dre.despFin)}</span><span class="dre-sh-pct">${pct(dre.despFin,base)}</span><span class="dre-sh-toggle">›</span></div>
 </div>
 <div class="dre-body">
-  ${finItems.map((item,i)=>`<div class="dre-row">
-    <div class="dre-row-label"><input class="lbl" type="text" value="${item.label||''}" placeholder="Descrição" onchange="updateItem('financeiro',${i},'label',this.value)"></div>
-    <input class="val" type="number" step="0.01" value="${item.value||''}" placeholder="0,00" onchange="updateItem('financeiro',${i},'value',this.value)">
-    <span style="font-size:.75rem;color:var(--muted);min-width:46px;text-align:right">${pct(item.value||0,base)}</span>
-    <button class="dre-row-del" onclick="removeItem('financeiro',${i})">✕</button>
-  </div>`).join('')}
-  <div class="dre-add-btn" onclick="addItem('financeiro')">+ Adicionar item</div>
+  ${itemRows('financeiro',finItems,base)}
 </div></div>`;
 
   // RESULTADO
@@ -582,6 +596,20 @@ ${folha.map((e,i)=>{
     <div class="res-breakdown-row">Demais despesas: <strong style="color:var(--red)">${BRL(dre.despOpTotal-pessoalTot+dre.despFin)}</strong></div>
   </div>
 </div>`;
+
+  // FORA DO DRE — saídas de caixa que não são despesa
+  const foraOpen=expandedCats.has('fora_dre');
+  html+=`<div style="font-size:.7rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);padding:20px 0 8px">Saídas de caixa fora do resultado</div>
+<div class="dre-section${foraOpen?' open':''}" id="cat-sec-fora_dre">
+<div class="dre-section-header" onclick="toggleCat('fora_dre')">
+  <div class="dre-sh-left"><span class="dre-sh-icon">💸</span><span class="dre-sh-label">Retiradas, empréstimos e parcelamentos</span></div>
+  <div class="dre-sh-right"><span class="dre-sh-total${dre.foraDre>0?' red':''}">${dre.foraDre>0?'- ':''}${BRL(dre.foraDre)}</span><span class="dre-sh-pct">${pct(dre.foraDre,base)}</span><span class="dre-sh-toggle">›</span></div>
+</div>
+<div class="dre-body">
+  ${itemRows('fora_dre',c.fora_dre,base)}
+  <div style="padding:8px 18px;font-size:.75rem;color:var(--muted)">💡 Não entram no lucro, mas saem do caixa: retiradas dos sócios, parcelas de empréstimos, consórcios e dívidas antigas.</div>
+</div></div>
+<div class="dre-subtotal"><span class="dre-st-label">= Sobra de caixa do mês</span><span class="dre-st-val${dre.resultadoCaixa>=0?'':' red'}">${BRL(dre.resultadoCaixa)}</span><span class="dre-st-pct">${pct(dre.resultadoCaixa,base)}</span></div>`;
 
   document.getElementById('dreContent').innerHTML=html;
 }
@@ -619,6 +647,7 @@ async function loadAllAnnual(year){
   const st=document.getElementById('syncStatus');
   for(let i=0;i<months.length;i++){
     const m=months[i];st.textContent=`Mês ${i+1}/12...`;
+    await Promise.all([loadRevCache(m),loadMonth(m)]);
     if(!S.revenue[m])try{const v=await loadTinyRevenue(m);S.revenue[m]=v;saveRevCache(m,v);}catch(e){S.revenue[m]=0;}
   }
   anualLoading=false;st.textContent='Pronto';renderAnual();
@@ -659,7 +688,7 @@ function saveConfigUI(){
 async function renderMonth(){
   const[y,m]=S.month.split('-');
   document.getElementById('monthLabel').textContent=MONTHS_PT[+m-1]+' '+y;
-  loadRevCache(S.month);await loadMonth(S.month);
+  await Promise.all([loadRevCache(S.month),loadMonth(S.month)]);
   const tab=document.querySelector('.tab.active')?.id?.replace('tab-','');
   if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();
 }
@@ -667,7 +696,7 @@ async function init(){
   const cfgLs=localStorage.getItem('fin_config');
   if(cfgLs)S.config={...S.config,...JSON.parse(cfgLs)};
   else{const cfgSb=await sbLoad('fin_config');if(cfgSb)S.config={...S.config,...cfgSb};}
-  loadRevCache(S.month);await loadMonth(S.month);
+  await Promise.all([loadRevCache(S.month),loadMonth(S.month)]);
   const[y,m]=S.month.split('-');
   document.getElementById('monthLabel').textContent=MONTHS_PT[+m-1]+' '+y;
   renderDRE();
