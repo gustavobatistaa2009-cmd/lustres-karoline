@@ -225,8 +225,16 @@ async function loadTinyRevenue(month){
   const di=`01/${m}/${y}`,df=`${String(dim).padStart(2,'0')}/${m}/${y}`;
   let total=0,page=1;
   while(true){
-    const d=await tinyFetch('pedidos.pesquisa.php',{dataInicial:di,dataFinal:df,pagina:page});
-    const pedidos=(d.retorno?.pedidos||[]).filter(p=>!REV_EXCLUDE.has(p.pedido?.situacao));
+    let d;
+    for(let attempt=0;;attempt++){
+      d=await tinyFetch('pedidos.pesquisa.php',{dataInicial:di,dataFinal:df,pagina:page});
+      const r=d.retorno||{};
+      if(r.status==='OK')break;
+      if(String(r.codigo_erro)==='20')return total; // sem pedidos no período
+      if(attempt>=5)throw new Error('Tiny: '+(r.erros?.[0]?.erro||'resposta inválida'));
+      await new Promise(ok=>setTimeout(ok,15000)); // limite de acessos por minuto
+    }
+    const pedidos=(d.retorno.pedidos||[]).filter(p=>!REV_EXCLUDE.has(p.pedido?.situacao));
     total+=pedidos.reduce((s,p)=>s+parseFloat(p.pedido?.valor||0),0);
     const np=parseInt(d.retorno?.numero_paginas||1);
     if(page>=np)break;page++;
@@ -271,7 +279,7 @@ function defaultCustos(){
 }
 
 // ── STATE ────────────────────────────────────────────────────
-const S={month:todayMonth(),config:{cmv_pct:46,tax_pct:11.5},revenue:{},custos:{}};
+const S={month:todayMonth(),config:{cmv_pct:46,tax_pct:11.5},revenue:{},custos:{},saved:{}};
 function getCustos(month){if(!S.custos[month])S.custos[month]=defaultCustos();return S.custos[month];}
 
 // ── HELPERS ──────────────────────────────────────────────────
@@ -312,7 +320,7 @@ function calcDRE(month){
 
 // ── SAVE / LOAD ───────────────────────────────────────────────
 function saveMonth(month){
-  const key='fin_custos_'+month;
+  const key='fin_custos_'+month;S.saved[month]=true;
   localStorage.setItem(key,JSON.stringify(S.custos[month]));
   sbSave(key,S.custos[month]);
 }
@@ -333,8 +341,11 @@ async function loadMonth(month){
     S.custos[month]={...defaultCustos(),...raw};
     if(!S.custos[month].folha)S.custos[month].folha=DEFAULT_FOLHA.map(e=>({...e}));
     localStorage.setItem(key,JSON.stringify(S.custos[month]));
-  }else S.custos[month]=defaultCustos();
+    S.saved[month]=true;
+  }else if(!S.custos[month])S.custos[month]=defaultCustos();
 }
+function isFuture(month){return month>todayMonth();}
+function revStale(month){return !isFuture(month)&&(S.revenue[month]==null||month===todayMonth());}
 
 // ── NAVIGATION ───────────────────────────────────────────────
 function changeMonth(dir){
@@ -355,7 +366,8 @@ function monthLabel(ym){const[y,m]=ym.split('-');return MONTHS_PT[+m-1]+' '+y;}
 async function syncRevenue(){
   const btn=document.getElementById('syncBtn'),st=document.getElementById('syncStatus');
   btn.disabled=true;st.innerHTML='<span class="spinner"></span> Buscando no Tiny...';
-  try{const val=await loadTinyRevenue(S.month);S.revenue[S.month]=val;saveRevCache(S.month,val);st.textContent='Sincronizado ✓';renderDRE();}
+  const month=S.month;
+  try{const val=await loadTinyRevenue(month);S.revenue[month]=val;saveRevCache(month,val);st.textContent='Sincronizado ✓';if(S.month===month)renderActive();}
   catch(e){st.textContent='Erro: '+e.message;}
   btn.disabled=false;setTimeout(()=>{st.textContent='Pronto';},4000);
 }
@@ -619,36 +631,49 @@ let anualLoading=false;
 function renderAnual(){
   const[y]=S.month.split('-');
   document.getElementById('anualSubTitle').textContent='Resumo de '+y;
-  const months=Array.from({length:12},(_,i)=>`${y}-${String(i+1).padStart(2,'0')}`);
-  const dres=months.map(m=>({month:m,dre:calcDRE(m)}));
-  const tot={recBruta:0,lucroBruto:0,pessoal:0,despTotal:0,resultado:0};
-  dres.forEach(({dre})=>{tot.recBruta+=dre.recBruta;tot.lucroBruto+=dre.lucroBruto;tot.pessoal+=dre.catTotals.pessoal||0;tot.despTotal+=dre.despOpTotal+dre.despFin;tot.resultado+=dre.resultado;});
-  const col=months.map(m=>MONTHS_PT[+m.split('-')[1]-1].substring(0,3)).map(l=>`<th>${l}</th>`).join('');
-  const mkRow=(label,fn,cls='')=>`<tr class="${cls}"><td>${label}</td>${dres.map(({dre})=>`<td${fn(dre)<0?' style="color:var(--red)"':''}>${BRL(fn(dre))}</td>`).join('')}<td${fn(tot)<0?' style="color:var(--red)"':''}><strong>${BRL(fn(tot))}</strong></td></tr>`;
+  if(anualLoadedYear!==y&&!anualLoading){
+    document.getElementById('anualContent').innerHTML='<div style="padding:24px;color:var(--muted)"><span class="spinner"></span> Carregando o ano...</div>';
+    loadAllAnnual(y);return;
+  }
+  const months=Array.from({length:12},(_,i)=>`${y}-${String(i+1).padStart(2,'0')}`).filter(m=>!isFuture(m));
+  const dres=months.map(m=>calcDRE(m));
+  const keys=['recBruta','cmv','impostos','lucroBruto','despOpTotal','despFin','resultado','foraDre','resultadoCaixa'];
+  const tot={catTotals:{pessoal:0}};keys.forEach(k=>tot[k]=0);
+  dres.forEach(d=>{keys.forEach(k=>tot[k]+=d[k]||0);tot.catTotals.pessoal+=d.catTotals.pessoal||0;});
+  const col=months.map(m=>`<th>${MONTHS_PT[+m.split('-')[1]-1].substring(0,3)}${S.saved[m]?'':'*'}</th>`).join('');
+  const cell=v=>`<td${v<0?' style="color:var(--red)"':''}>${BRL(v)}</td>`;
+  const mkRow=(label,fn,cls='')=>`<tr class="${cls}"><td>${label}</td>${dres.map(d=>cell(fn(d))).join('')}<td${fn(tot)<0?' style="color:var(--red)"':''}><strong>${BRL(fn(tot))}</strong></td></tr>`;
+  const pend=months.filter(m=>!S.saved[m]).map(m=>MONTHS_PT[+m.split('-')[1]-1].substring(0,3));
   document.getElementById('anualContent').innerHTML=`
-<button class="anual-load-btn" onclick="loadAllAnnual('${y}')" ${anualLoading?'disabled':''}>
-  ${anualLoading?'<span class="spinner"></span> Carregando...':'🔄 Buscar receitas do ano no Tiny'}
+<button class="anual-load-btn" onclick="anualLoadedYear=null;renderAnual()" ${anualLoading?'disabled':''}>
+  ${anualLoading?'<span class="spinner"></span> Atualizando receitas no Tiny...':'🔄 Atualizar receitas do ano no Tiny'}
 </button>
 <div class="anual-table-wrap"><table class="anual-table">
 <thead><tr><th>Item</th>${col}<th>TOTAL</th></tr></thead>
 <tbody>
   ${mkRow('Receita Bruta',d=>d.recBruta,'sub')}
-  ${mkRow('CMV',d=>-d.cmv)}
   ${mkRow('Impostos',d=>-d.impostos)}
+  ${mkRow('CMV',d=>-d.cmv)}
   ${mkRow('Lucro Bruto',d=>d.lucroBruto,'sub')}
   ${mkRow('Folha de Pagamento',d=>-(d.catTotals.pessoal||0))}
   ${mkRow('Demais Despesas',d=>-(d.despOpTotal-(d.catTotals.pessoal||0)+d.despFin))}
   ${mkRow('RESULTADO',d=>d.resultado,'total')}
-</tbody></table></div>`;
+  ${mkRow('Retiradas / empréstimos',d=>-d.foraDre)}
+  ${mkRow('Sobra de caixa',d=>d.resultadoCaixa,'sub')}
+</tbody></table></div>
+${pend.length?`<div style="font-size:.78rem;color:var(--muted);margin-top:10px">* Custos ainda não lançados em ${pend.join(', ')}: esses meses mostram só a folha padrão e CMV/impostos estimados.</div>`:''}`;
 }
+let anualLoadedYear=null;
 async function loadAllAnnual(year){
-  if(anualLoading)return;anualLoading=true;renderAnual();
-  const months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
+  if(anualLoading)return;anualLoading=true;
+  const months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`).filter(m=>!isFuture(m));
+  await Promise.all(months.flatMap(m=>[loadRevCache(m),loadMonth(m)]));
+  anualLoadedYear=year;renderAnual();
   const st=document.getElementById('syncStatus');
-  for(let i=0;i<months.length;i++){
-    const m=months[i];st.textContent=`Mês ${i+1}/12...`;
-    await Promise.all([loadRevCache(m),loadMonth(m)]);
-    if(!S.revenue[m])try{const v=await loadTinyRevenue(m);S.revenue[m]=v;saveRevCache(m,v);}catch(e){S.revenue[m]=0;}
+  for(const m of months.filter(revStale)){
+    st.innerHTML=`<span class="spinner"></span> Receita ${monthLabel(m)}...`;
+    try{const v=await loadTinyRevenue(m);S.revenue[m]=v;saveRevCache(m,v);}catch(e){}
+    renderAnual();
   }
   anualLoading=false;st.textContent='Pronto';renderAnual();
 }
@@ -688,7 +713,12 @@ function saveConfigUI(){
 async function renderMonth(){
   const[y,m]=S.month.split('-');
   document.getElementById('monthLabel').textContent=MONTHS_PT[+m-1]+' '+y;
-  await Promise.all([loadRevCache(S.month),loadMonth(S.month)]);
+  await Promise.all([loadRevCache(S.month),loadMonth(S.month),loadMonth(prevMonthOf(S.month))]);
+  renderActive();
+  if(revStale(S.month))syncRevenue();
+}
+function prevMonthOf(ym){const[y,m]=ym.split('-').map(Number),d=new Date(y,m-2,1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
+function renderActive(){
   const tab=document.querySelector('.tab.active')?.id?.replace('tab-','');
   if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();
 }
@@ -696,11 +726,7 @@ async function init(){
   const cfgLs=localStorage.getItem('fin_config');
   if(cfgLs)S.config={...S.config,...JSON.parse(cfgLs)};
   else{const cfgSb=await sbLoad('fin_config');if(cfgSb)S.config={...S.config,...cfgSb};}
-  await Promise.all([loadRevCache(S.month),loadMonth(S.month)]);
-  const[y,m]=S.month.split('-');
-  document.getElementById('monthLabel').textContent=MONTHS_PT[+m-1]+' '+y;
-  renderDRE();
-  if(!S.revenue[S.month]){document.getElementById('syncStatus').textContent='Buscando receita...';syncRevenue();}
+  await renderMonth();
 }
 init();
 </script>
