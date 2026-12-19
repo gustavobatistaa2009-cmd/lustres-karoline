@@ -1,0 +1,5 @@
+{
+  "functions": {
+    "api/tiny.js": { "maxDuration": 30 }
+  }
+}
