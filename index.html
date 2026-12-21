@@ -169,7 +169,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .mc-card .l{font-weight:800;color:#1D4ED8;font-size:.92rem}
 .mc-card .v{font-weight:800;color:#1D4ED8;font-size:1.25rem;text-align:right}
 .mc-card .p{font-weight:700;color:#1D4ED8;font-size:.9rem;text-align:right;min-width:56px}
-.dre-row.pes{grid-template-columns:150px 1fr auto auto auto}
+.dre-row.pes{grid-template-columns:120px 110px 1fr auto auto auto}
+.tag-m{font-size:.62rem;font-weight:700;color:#92400E;background:#FEF3C7;border-radius:10px;padding:1px 6px;margin-left:6px;white-space:nowrap}.tag-p{font-size:.62rem;font-weight:700;color:#0F766E;background:#CCFBF1;border-radius:10px;padding:1px 6px;margin-left:6px;white-space:nowrap}
+.dre-row-label{display:flex;align-items:center}
 .dre-row .pes-in{border:1px solid var(--border);border-radius:6px;padding:4px 7px;font-size:.84rem;width:100%;outline:none}
 .mini-t{width:100%;border-collapse:collapse;font-size:.8rem}
 .mini-t th,.mini-t td{padding:6px 18px;text-align:right;border-bottom:1px solid var(--border)}
@@ -443,6 +445,12 @@ function distribuirCartao(){
   if(d==='trafego')it.com_imposto=true;if(d==='caixa_pessoal')it.pessoa='A atribuir';
   m[d].push(it);saveMonth(S.month);expanded.add('cartoes');rerender();
 }
+function separarLojaUI(){
+  const m=getMes(S.month),i=+document.getElementById('sep-de').value,d=document.getElementById('sep-dest').value;
+  const l=document.getElementById('sep-lbl').value.trim(),v=parseFloat(document.getElementById('sep-val').value||0),c=document.getElementById('sep-conf').checked;
+  const err=DRE.separarLoja(m,i,d,l?l+' — '+(m.caixa_pessoal[i].titular?'cartão '+m.caixa_pessoal[i].titular:'retirada'):'',v,c?'a confirmar':'');
+  if(err){alert(err);return;}saveMonth(S.month);expanded.add('caixa_pessoal');expanded.add(d);rerender();
+}
 function aprovar(i,dest){
   const m=getMes(S.month),x=m.a_confirmar[i];if(!x)return;m.a_confirmar.splice(i,1);
   const it={...x,aprovado_em:new Date().toISOString().slice(0,10)};if(dest==='caixa_pessoal')it.pessoa=it.pessoa||'A atribuir';
@@ -477,8 +485,8 @@ function section(id,icon,label,total,base,body,badge='',headVal=null){
 function rows(k,base,marca){
   const items=getMes(S.month)[k]||[],pes=!!L[k].pessoa;
   return items.map((x,i)=>`<div class="dre-row${pes?' pes':''}${x.origem==='cartao'?' cartao':''}"${x.origem==='cartao'?' title="Veio da fatura do cartão"':''}${marca&&marca(i)?' style="opacity:.55;text-decoration:line-through" title="Substituída pelo relatório importado (fica guardada, não soma)"':''}>
-    ${pes?`<input class="pes-in" data-fid="${k}-${i}-p" value="${esc(x.pessoa)}" placeholder="Pessoa" onchange="updateItem('${k}',${i},'pessoa',this.value)">`:''}
-    <div class="dre-row-label"><input class="lbl" data-fid="${k}-${i}-l" type="text" value="${esc(x.label)}" placeholder="Descrição" onchange="updateItem('${k}',${i},'label',this.value)"></div>
+    ${pes?`<input class="pes-in" data-fid="${k}-${i}-p" value="${esc(x.pessoa)}" placeholder="Pessoa" title="Pessoa (para o pró-labore)" onchange="updateItem('${k}',${i},'pessoa',this.value)"><input class="pes-in" list="titulares" data-fid="${k}-${i}-t" value="${esc(x.titular||'')}" placeholder="Titular do cartão" title="Titular do cartão" onchange="updateItem('${k}',${i},'titular',this.value)">`:''}
+    <div class="dre-row-label"><input class="lbl" data-fid="${k}-${i}-l" type="text" value="${esc(x.label)}" placeholder="Descrição" onchange="updateItem('${k}',${i},'label',this.value)">${x.origem==='cartao_pessoal'?`<span class="tag-p" title="Item da loja separado de: ${esc(x.de||'')}">LOJA · cartão pessoal</span>`:''}${x.marca?`<span class="tag-m">${esc(x.marca)}</span>`:''}${x.loja_separado?`<span class="tag-p" title="Valor já separado como despesa da loja">−${BRL(x.loja_separado)} loja</span>`:''}</div>
     <input class="val" data-fid="${k}-${i}-v" type="number" step="0.01" value="${x.value||''}" placeholder="0,00" onchange="updateItem('${k}',${i},'value',this.value)">
     <span style="font-size:.75rem;color:var(--muted);min-width:46px;text-align:right">${pct(x.value||0,base)}</span>
     <button class="dre-row-del" tabindex="-1" onclick="removeItem('${k}',${i})">✕</button>
@@ -620,7 +628,7 @@ ${fixedRow(`Provisão de 13º e férias — ${cfg.provisao_pct}% dos salários (
 <div class="hint">💡 O 13º e as férias entram no resultado aos poucos, todo mês. O que foi pago de fato aparece no bloco 3, sem pesar duas vezes.</div>`);
   const pl=(cfg.prolabore||[]).filter(p=>p.pessoa||p.valor);
   h+=section('prolabore','🧑‍💼','Pró-labore',r.prolabore,base,(pl.length?pl.map(p=>fixedRow(esc(p.pessoa),+p.valor||0,base)).join(''):'')+`<div class="hint">💡 Valor fixo por pessoa, definido em <a href="#" onclick="goTab('config');return false">Configurações</a>.${pl.length?'':' Nenhum cadastrado ainda.'}</div>`);
-  ['ocupacao','utilidades','encargos','contabilidade','sistemas','admin','marketing_fixo'].forEach(k=>{h+=listSection(k,base,r.fixos[k]);});
+  DRE.FIXOS.forEach(k=>{h+=listSection(k,base,r.fixos[k],'',k==='veiculo'?'Combustível, pedágio, locação, peças e refeições em viagem da loja.':'');});
   const nd=r.cartaoNaoDistribuido;
   h+=section('cartoes','💳','Faturas de cartão do mês — distribuição',Math.max(0,nd),base,
     `<div class="hint" style="font-weight:700;color:var(--ink)">Faturas que vencem no mês — ${BRL(r.cartaoFaturas)}</div>`+rows('cartao_faturas',base)+
@@ -664,7 +672,13 @@ ${fixedRow(`Provisão de 13º e férias — ${cfg.provisao_pct}% dos salários (
     fila.length?`<span class="badge est">${fila.length} pendente${fila.length>1?'s':''}</span>`:'');
   const resumo=r.pessoas.length?`<table class="mini-t"><thead><tr><th>Pessoa</th><th>Retirado</th><th>Pró-labore</th><th>Acima do pró-labore</th></tr></thead><tbody>
 ${r.pessoas.map(p=>`<tr><td>${esc(p.pessoa)}</td><td>${BRL(p.retirado)}</td><td>${BRL(p.prolabore)}</td><td${p.excedente>0?' class="red"':''}>${BRL(p.excedente)}</td></tr>`).join('')}</tbody></table>`:'';
-  h+=section('caixa_pessoal','👤','Retiradas e despesas pessoais (acima do pró-labore)',r.pessoalExcedente,base,resumo+rows('caixa_pessoal',base)+'<div class="hint">💡 Informe a pessoa em cada lançamento. O pró-labore já está no bloco 2; aqui entra só o que passou dele.</div>');
+  const tit=Object.entries(r.porTitular);
+  const resumoTit=tit.length?`<table class="mini-t"><thead><tr><th>Titular do cartão</th><th>Retirado</th></tr></thead><tbody>${tit.map(([t,v])=>`<tr><td>${esc(t)}</td><td>${BRL(v)}</td></tr>`).join('')}</tbody></table>`:'';
+  const cp=m.caixa_pessoal||[];
+  const sep=cp.length?`<div class="dist-form"><strong style="font-size:.8rem">Separar item da LOJA:</strong><select id="sep-de">${cp.map((x,i)=>`<option value="${i}">${esc((x.label||'(sem descrição)').slice(0,50))} — ${BRL(x.value)}</option>`).join('')}</select><select id="sep-dest">${DRE.FIXOS.map(k=>`<option value="${k}">${esc(L[k].label)}</option>`).join('')}</select><input id="sep-lbl" placeholder="Item (ex.: combustível)" style="flex:1;min-width:120px"><input id="sep-val" type="number" step="0.01" placeholder="0,00" style="width:100px;text-align:right"><label style="font-size:.78rem"><input type="checkbox" id="sep-conf"> a confirmar</label><button class="rev-sync-btn" onclick="separarLojaUI()">Separar</button></div>`:'';
+  h+=section('caixa_pessoal','👤','Retiradas e despesas pessoais (acima do pró-labore)',r.pessoalExcedente,base,resumo+resumoTit+rows('caixa_pessoal',base)+sep+
+    '<datalist id="titulares">'+DRE.TITULARES.map(t=>`<option value="${t}">`).join('')+'</datalist>'+
+    '<div class="hint">💡 Regra: fatura de cartão pessoal paga pela empresa (Carrefour Vanusa, Bradesco e Magalu Givaldo) é retirada, exceto os itens marcados como LOJA na fatura: separe cada um acima, para a despesa certa. Reembolso a pessoa física por despesa da loja só vira despesa com os itens detalhados; o que sobrar continua retirada. O pró-labore já está no bloco 2; aqui entra só o que passou dele.</div>');
   h+=fixedRow('13º e férias pagos no mês (vêm da folha)',r.decimoPago,base);
   h+=listSection('simples_itens',base,r.simplesPago,'','Guia DAS paga neste mês referente a outro mês (normalmente o anterior).');
   ['emprestimos','parcelamentos','consorcios','caixa_outros'].forEach(k=>{h+=listSection(k,base,null,'',k==='emprestimos'?'Parcela inteira por enquanto. O painel de dívidas vai separar juros (bloco 2) e principal.':'');});

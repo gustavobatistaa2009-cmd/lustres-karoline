@@ -39,6 +39,7 @@
     contabilidade:    { bloco: 2, label: 'Contabilidade', icon: '🧾' },
     sistemas:         { bloco: 2, label: 'Sistemas', icon: '💻' },
     admin:            { bloco: 2, label: 'Administrativo', icon: '📋' },
+    veiculo:          { bloco: 2, label: 'Veículo, viagem e deslocamento', icon: '🚗' },
     marketing_fixo:   { bloco: 2, label: 'Marketing fixo', icon: '📢' },
     juros_tarifas:    { bloco: 2, label: 'Juros e tarifas bancárias', icon: '🏦' },
     nao_recorrentes:  { bloco: 2, label: 'Itens não recorrentes', icon: '⚠️' },
@@ -56,6 +57,28 @@
     // com lançamentos marcados origem:'cartao'; o que faltar distribuir aparece no bloco 2.
     cartao_faturas:   { bloco: 0, label: 'Faturas de cartão que vencem no mês', icon: '💳' },
   };
+
+  const FIXOS = ['ocupacao', 'utilidades', 'encargos', 'contabilidade', 'sistemas', 'admin', 'veiculo', 'marketing_fixo'];
+  const TITULARES = ['Vanusa', 'Givaldo', 'Gustavo'];
+
+  // Regra: fatura de cartão pessoal (ou reembolso a pessoa física) paga pela empresa é retirada,
+  // exceto os itens marcados como LOJA, que saem da retirada e vão para a despesa da empresa.
+  // Tira `valor` do lançamento `idx` de caixa_pessoal e lança em `destino`. Pura: devolve erro ou null.
+  function separarLoja(m, idx, destino, label, valor, marca) {
+    const x = (m.caixa_pessoal || [])[idx];
+    valor = Math.round((+valor || 0) * 100) / 100;
+    if (!x) return 'Retirada não encontrada';
+    if (!LISTAS[destino] || LISTAS[destino].bloco !== 2) return 'Destino precisa ser uma despesa do bloco 2';
+    if (!(valor > 0)) return 'Valor inválido';
+    if (valor > (+x.value || 0) + 0.004) return 'Valor maior que a retirada';
+    x.value = Math.round(((+x.value || 0) - valor) * 100) / 100;
+    x.loja_separado = Math.round(((+x.loja_separado || 0) + valor) * 100) / 100;
+    const it = { label: label || ('Item da loja — ' + (x.label || '')), value: valor, origem: 'cartao_pessoal', de: x.label || '' };
+    if (x.titular) it.titular = x.titular;
+    if (marca) it.marca = marca;
+    m[destino] = m[destino] || []; m[destino].push(it);
+    return null;
+  }
 
   const CONFIG_PADRAO = { cmv_pct: 46, tax_pct: 11.5, provisao_pct: 19.44, trafego_imposto_pct: 12.5, prolabore: [] };
 
@@ -204,7 +227,7 @@
     r.folhaFixa = r.salarios + r.vt + r.provisao;
     r.prolabore = (cfg.prolabore || []).reduce((s, p) => s + (+p.valor || 0), 0);
     r.fixos = {};
-    ['ocupacao', 'utilidades', 'encargos', 'contabilidade', 'sistemas', 'admin', 'marketing_fixo'].forEach(k => { r.fixos[k] = S(k); });
+    FIXOS.forEach(k => { r.fixos[k] = S(k); });
     // Faturas de cartão: o que venceu no mês e ainda não foi distribuído pesa aqui.
     r.cartaoFaturas = S('cartao_faturas');
     r.cartaoPorLinha = {};
@@ -227,6 +250,10 @@
       return { pessoa, retirado, prolabore: pl, excedente: retirado - pl };
     });
     r.pessoalExcedente = r.pessoas.reduce((s, p) => s + p.excedente, 0);
+    r.retiradas = S('caixa_pessoal');
+    const porTit = {};
+    (m.caixa_pessoal || []).forEach(x => { const t = (x.titular || '').trim() || '(sem titular)'; porTit[t] = (porTit[t] || 0) + (+x.value || 0); });
+    r.porTitular = porTit;
     r.decimoPago = folhaSub(m.folha, 'ferias');
     r.emprestimos = S('emprestimos');
     r.parcelamentos = S('parcelamentos');
@@ -374,7 +401,7 @@
     return r;
   }
 
-  const api = { cmvDeItens, num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
+  const api = { FIXOS, TITULARES, separarLoja, cmvDeItens, num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.DRE = api;
 })(typeof window !== 'undefined' ? window : this);
