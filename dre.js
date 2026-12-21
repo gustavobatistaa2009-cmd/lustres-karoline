@@ -157,8 +157,30 @@
   // Linhas manuais de taxa que o relatório importado substitui (ficam guardadas, mas não somam).
   const RE_TAXA_REDE = /\brede\b|maquin|cielo|mdr/i, RE_TAXA_VINDI = /vindi|yapay/i;
 
+  // ── Quadro "Impostos em aberto" (fora dos meses; não entra no DRE enquanto não for pago) ──
+  // Guia: {id, competencia:'AAAA-MM', valor, vencimento, status:'aberto'|'pago'|'parcelado', pago_em, valor_pago}
+  const cent = v => Math.round((+v || 0) * 100) / 100;
+  function pagarGuia(x, data, valor) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(data || '')) return 'Informe a data do pagamento';
+    if (!(+valor > 0)) return 'Informe o valor pago';
+    if (cent(valor) < cent(x.valor)) return 'O valor pago é menor que o original. Se a guia foi parcelada, use o status "parcelado"';
+    x.status = 'pago'; x.pago_em = data; x.valor_pago = cent(valor);
+    return null;
+  }
+  function reabrirGuia(x, status) { x.status = status === 'parcelado' ? 'parcelado' : 'aberto'; x.pago_em = null; x.valor_pago = null; }
+  function resumoGuias(itens) {
+    const t = st => cent((itens || []).filter(x => x.status === st).reduce((s, x) => s + (+x.valor || 0), 0));
+    return { aberto: t('aberto'), parcelado: t('parcelado'), pago: t('pago'), qtdAberto: (itens || []).filter(x => x.status === 'aberto').length };
+  }
+  // Guias pagas no mês: o original é "Simples pago no mês" (bloco 3) e o que passou dele é multa/juros (bloco 2).
+  function guiasPagas(itens, mes) {
+    return (itens || []).filter(x => x.status === 'pago' && (x.pago_em || '').slice(0, 7) === mes)
+      .map(x => ({ id: x.id, competencia: x.competencia, pago_em: x.pago_em, principal: cent(x.valor), juros: cent(cent(x.valor_pago) - cent(x.valor)) }));
+  }
+
+  // guias = resultado de guiasPagas() para o mês; opcional.
   // vendas = dados do Olist do mês ({frete_cobrado}); opcional.
-  function calcV2(m, recBruta, cfgIn, vendas) {
+  function calcV2(m, recBruta, cfgIn, vendas, guias) {
     const cfg = { ...CONFIG_PADRAO, ...(cfgIn || {}) };
     m = m || novoMes(); recBruta = recBruta || 0;
     const S = k => sumItems(m[k]);
@@ -170,7 +192,8 @@
     r.simplesGuia = m.simples_guia != null && m.simples_guia !== '' ? +m.simples_guia || 0 : null;
     r.simplesTipo = r.simplesGuia != null ? 'real' : 'estimado';
     r.simples = r.simplesGuia != null ? r.simplesGuia : r.simplesEst;
-    r.simplesPago = S('simples_itens');   // guias pagas no mês (normalmente do mês anterior) — bloco 3
+    r.guias = guias || [];
+    r.simplesPago = S('simples_itens') + r.guias.reduce((t, x) => t + x.principal, 0);   // guias pagas no mês (normalmente do mês anterior) — bloco 3
     // Frete cobrado do cliente: está dentro da receita do Olist e vai para a conta de passagem do frete.
     r.freteCobradoFonte = m.frete_cobrado_manual != null && m.frete_cobrado_manual !== '' ? 'manual' : (vendas && vendas.frete_cobrado != null ? 'olist' : null);
     r.freteCobrado = r.freteCobradoFonte === 'manual' ? +m.frete_cobrado_manual || 0 : r.freteCobradoFonte === 'olist' ? +vendas.frete_cobrado || 0 : 0;
@@ -238,7 +261,7 @@
     r.fixos.cartao_nao_distribuido = Math.max(0, r.cartaoNaoDistribuido);
     r.fixosTotal = Object.values(r.fixos).reduce((s, v) => s + v, 0);
     r.ebitda = r.mc - r.folhaFixa - r.prolabore - r.fixosTotal;
-    r.juros = S('juros_tarifas');
+    r.juros = S('juros_tarifas') + r.guias.reduce((t, x) => t + x.juros, 0);
     r.llOperacional = r.ebitda - r.juros;
     r.naoRecorrentes = S('nao_recorrentes');
     r.lucroLiquido = r.llOperacional - r.naoRecorrentes;
@@ -402,7 +425,7 @@
     return r;
   }
 
-  const api = { FIXOS, TITULARES, separarLoja, cmvDeItens, num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
+  const api = { pagarGuia, reabrirGuia, resumoGuias, guiasPagas, FIXOS, TITULARES, separarLoja, cmvDeItens, num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.DRE = api;
 })(typeof window !== 'undefined' ? window : this);

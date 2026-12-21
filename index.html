@@ -39,6 +39,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 /* ── MAIN ── */
 .main{flex:1;padding:28px 32px;max-width:900px;margin:0 auto;width:100%}
 @media(max-width:700px){.main{padding:16px}}
+.imp-banner{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;width:100%;text-align:left;font:inherit;background:var(--red-bg);border:1px solid var(--red);border-radius:var(--r);padding:12px 18px;margin-bottom:14px;color:#B91C1C;cursor:pointer}
+.imp-banner strong{font-size:1.15rem}.imp-banner span{font-size:.8rem}
+.imp-total{font-size:1.7rem;font-weight:800;color:#B91C1C}
+.imp-wrap{overflow-x:auto;background:#fff;border:1px solid var(--border);border-radius:var(--r);margin:14px 0}
+.imp-t{width:100%;border-collapse:collapse;font-size:.85rem;white-space:nowrap}
+.imp-t th{font-size:.66rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.imp-t .tag-m{display:table;margin:3px 0 0}
+.imp-t th,.imp-t td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--border)}.imp-t .n{text-align:right;font-variant-numeric:tabular-nums}
+.imp-t input,.imp-t select,.imp-add input{border:1px solid var(--border);border-radius:6px;padding:5px 7px;font:inherit;background:#fff}
+.imp-t tr.pagar td{background:#FFFBEB;white-space:normal}.imp-t tr.pagar label{margin-right:12px}
+.imp-add{display:flex;flex-wrap:wrap;gap:10px;align-items:end;font-size:.8rem}.imp-add label{display:flex;flex-direction:column;gap:3px}
 .tab{display:none}.tab.active{display:block}
 .page-title{font-size:1.4rem;font-weight:700;color:var(--ink);margin-bottom:6px}
 .page-sub{font-size:.85rem;color:var(--muted);margin-bottom:24px}
@@ -200,6 +211,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
     <div class="nav-lbl">Relatórios</div>
     <div class="nav-item active" onclick="goTab('dre')"><span class="nav-icon">📊</span>DRE Mensal</div>
     <div class="nav-item" onclick="goTab('anual')"><span class="nav-icon">📅</span>Visão Anual</div>
+    <div class="nav-item" onclick="goTab('impostos')"><span class="nav-icon">🏛️</span>Impostos em aberto</div>
     <div class="nav-lbl">Ajustes</div>
     <div class="nav-item" onclick="goTab('config')"><span class="nav-icon">⚙️</span>Configurações</div>
   </nav>
@@ -220,6 +232,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
     <div class="page-title">Visão Anual</div>
     <div class="page-sub" id="anualSubTitle"></div>
     <div id="anualContent"></div>
+  </div>
+  <div class="tab" id="tab-impostos">
+    <div class="page-title">Impostos em aberto</div>
+    <div class="page-sub">Simples Nacional — LK Iluminação. Quadro separado do DRE.</div>
+    <div id="impostosContent"></div>
   </div>
   <div class="tab" id="tab-config">
     <div class="page-title">Configurações</div>
@@ -297,7 +314,7 @@ function mesPadrao(){const m=DRE.novoMes();m.folha=DEFAULT_FOLHA.map(e=>({...e})
 // ── ESTADO ───────────────────────────────────────────────────
 const S={month:todayMonth(),config:{...DRE.CONFIG_PADRAO},revenue:{},meses:{},saved:{},vendas:{}};
 function getMes(month){if(!S.meses[month])S.meses[month]=mesPadrao();return S.meses[month];}
-function calc(month){return DRE.calcV2(getMes(month),S.revenue[month]||0,S.config,S.vendas[month]);}
+function calc(month){return DRE.calcV2(getMes(month),S.revenue[month]||0,S.config,S.vendas[month],DRE.guiasPagas(S.impostos||[],month));}
 
 // ── HELPERS ──────────────────────────────────────────────────
 function BRL(v){return 'R$ '+(v||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
@@ -412,7 +429,7 @@ function goTab(tab){
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
   document.getElementById('tab-'+tab).classList.add('active');
   document.querySelector(`[onclick="goTab('${tab}')"]`).classList.add('active');
-  if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();if(tab==='config')renderConfig();
+  if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();if(tab==='config')renderConfig();if(tab==='impostos'){renderImpostos();loadImpostos().then(renderActive);}
 }
 function monthLabel(ym){const[y,m]=ym.split('-');return MONTHS_PT[+m-1]+' '+y;}
 function prevMonthOf(ym){const[y,m]=ym.split('-').map(Number),d=new Date(y,m-2,1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
@@ -548,6 +565,7 @@ function renderDRE(){
   const m=getMes(month),r=calc(month),base=r.recBruta,cfg=S.config;
   let h='';
 
+  h+=bannerImpostos();
   // KPIs
   const kpi=(l,v,s,cls='')=>`<div class="kpi"><div class="kpi-l">${l}</div><div class="kpi-v ${cls}">${v}</div><div class="kpi-s">${s}</div></div>`;
   h+=`<div class="kpis">
@@ -640,7 +658,7 @@ ${fixedRow(`Provisão de 13º e férias — ${cfg.provisao_pct}% dos salários (
     Math.abs(nd)>0.004?'<span class="badge est">falta distribuir</span>':(r.cartaoFaturas>0?'<span class="badge real">distribuído</span>':''),
     Math.abs(nd)>0.004?null:`<span class="dre-sh-total">${BRL(r.cartaoFaturas)}</span>`);
   h+=subtotal('= EBITDA',r.ebitda,base);
-  h+=listSection('juros_tarifas',base,r.juros,'','Juros do cheque especial/conta garantida, tarifas e anuidades. O principal dos empréstimos fica no bloco 3.');
+  h+=listSection('juros_tarifas',base,r.juros,linhasGuias(r,'juros',base),'Juros do cheque especial/conta garantida, tarifas e anuidades. O principal dos empréstimos fica no bloco 3.');
   h+=subtotal('= Lucro líquido operacional',r.llOperacional,base);
   h+=listSection('nao_recorrentes',base,r.naoRecorrentes,'','Rescisões, multas e outros gastos que não se repetem.');
   const ok=r.lucroLiquido>=0;
@@ -680,7 +698,7 @@ ${r.pessoas.map(p=>`<tr><td>${esc(p.pessoa)}</td><td>${BRL(p.retirado)}</td><td>
     '<datalist id="titulares">'+DRE.TITULARES.map(t=>`<option value="${t}">`).join('')+'</datalist>'+
     '<div class="hint">💡 Regra: fatura de cartão pessoal paga pela empresa (Carrefour Vanusa, Bradesco e Magalu Givaldo) é retirada, exceto os itens marcados como LOJA na fatura: separe cada um acima, para a despesa certa. Compra de fornecedor vai para compra de estoque. Reembolso a pessoa física só vira despesa ou estoque com os itens detalhados; o que sobrar continua retirada. O pró-labore já está no bloco 2; aqui entra só o que passou dele.</div>');
   h+=fixedRow('13º e férias pagos no mês (vêm da folha)',r.decimoPago,base);
-  h+=listSection('simples_itens',base,r.simplesPago,'','Guia DAS paga neste mês referente a outro mês (normalmente o anterior).');
+  h+=listSection('simples_itens',base,r.simplesPago,linhasGuias(r,'principal',base),'As guias marcadas como pagas no quadro Impostos em aberto entram aqui sozinhas. Não lance de novo.');
   ['emprestimos','parcelamentos','consorcios','caixa_outros'].forEach(k=>{h+=listSection(k,base,null,'',k==='emprestimos'?'Parcela inteira por enquanto. O painel de dívidas vai separar juros (bloco 2) e principal.':'');});
   h+=subtotal('= Sobra de caixa do mês',r.sobraCaixa,base,true);
 
@@ -743,6 +761,77 @@ async function loadAllAnnual(year){
   anualLoading=false;st.textContent='Pronto';renderAnual();
 }
 
+// ── IMPOSTOS EM ABERTO ───────────────────────────────────────
+// Registro próprio (fin_impostos), fora dos meses. O DRE lê daqui as guias pagas no mês.
+let pagando=null;
+const dataBR=d=>d?d.split('-').reverse().join('/'):'';
+const compBR=c=>c.split('-').reverse().join('/');
+function hojeISO(){const d=new Date();return `${todayMonth()}-${String(d.getDate()).padStart(2,'0')}`;}
+async function lerImpostos(){const r=await sbFetch('gamificacao?chave=eq.fin_impostos&select=valor');return (r&&r[0]&&r[0].valor.itens)||[];}
+async function loadImpostos(){
+  try{S.impostos=await lerImpostos();S.impostosErro=false;try{localStorage.setItem('fin_impostos',JSON.stringify(S.impostos));}catch(e){}}
+  catch(e){S.impostosErro=true;if(!S.impostos){try{S.impostos=JSON.parse(localStorage.getItem('fin_impostos'));}catch(e2){}}}
+}
+// Relê o quadro, aplica a mudança e só então grava: não apaga o que outra pessoa lançou nem grava lista vazia se a leitura falhar.
+async function mudarImpostos(fn){
+  try{
+    const itens=await lerImpostos(),err=fn(itens);
+    if(err){alert(err);return false;}
+    await sbFetch('gamificacao?on_conflict=chave','POST',{chave:'fin_impostos',valor:{itens},updated_at:new Date().toISOString()});
+    S.impostos=itens;S.impostosErro=false;pagando=null;renderImpostos();return true;
+  }catch(e){alert('Não consegui salvar: '+e.message+'. Nada foi alterado.');renderImpostos();return false;}
+}
+const mudarGuia=(id,fn)=>mudarImpostos(l=>{const x=l.find(g=>g.id===id);return x?fn(x):'Guia não encontrada';});
+function bannerImpostos(){
+  if(!S.impostos)return S.impostosErro?'<div class="imp-banner" style="cursor:default">Não consegui carregar os impostos em aberto. Atualize a página.</div>':'';
+  const t=DRE.resumoGuias(S.impostos);if(!t.qtdAberto)return '';
+  const hj=hojeISO(),ab=S.impostos.filter(x=>x.status==='aberto'),venc=ab.filter(x=>x.vencimento===hj).length;
+  return `<button class="imp-banner" onclick="goTab('impostos')"><strong>Impostos em aberto: ${BRL(t.aberto)}</strong><span>${t.qtdAberto} guia${t.qtdAberto>1?'s':''} do Simples, valor original${venc?` · ${venc} vence hoje`:''}${S.impostosErro?' · última cópia salva neste aparelho':''}</span><span>Ver quadro ›</span></button>`;
+}
+function linhasGuias(r,campo,base){
+  return r.guias.filter(g=>g[campo]>0).map(g=>fixedRow(`${campo==='juros'?'Multa e juros do Simples':'Simples'} ${compBR(g.competencia)}, pago em ${dataBR(g.pago_em)} <span class="tag-p">Impostos em aberto</span>`,g[campo],base)).join('');
+}
+function statusGuia(id,v){
+  const x=(S.impostos||[]).find(g=>g.id===id);if(!x)return;
+  if(v==='pago'){pagando=id;renderImpostos();return;}
+  if(x.status==='pago'&&!confirm(`Reabrir a guia ${compBR(x.competencia)}? O pagamento sai do DRE de ${monthLabel(x.pago_em.slice(0,7))}.`)){renderImpostos();return;}
+  mudarGuia(id,g=>{DRE.reabrirGuia(g,v);});
+}
+function confirmarPagamento(id){
+  const d=document.getElementById('imp-data').value,v=parseFloat(document.getElementById('imp-pago').value);
+  if(d>hojeISO()){alert('A data do pagamento está no futuro.');return;}
+  mudarGuia(id,g=>DRE.pagarGuia(g,d,v));
+}
+function addGuia(){
+  const c=document.getElementById('imp-comp').value,v=parseFloat(document.getElementById('imp-valor').value),d=document.getElementById('imp-venc').value;
+  if(!/^\d{4}-\d{2}$/.test(c)){alert('Informe a competência no formato AAAA-MM');return;}
+  if(!(v>0)){alert('Informe o valor original');return;}
+  mudarImpostos(l=>{if(l.some(x=>x.competencia===c))return 'Já existe uma guia de '+compBR(c)+' no quadro';l.push({id:'das-'+c,competencia:c,valor:Math.round(v*100)/100,vencimento:d||null,status:'aberto',pago_em:null,valor_pago:null});l.sort((a,b)=>a.competencia.localeCompare(b.competencia));});
+}
+function removerGuia(id){
+  const x=(S.impostos||[]).find(g=>g.id===id);if(!x||!confirm(`Excluir a guia ${compBR(x.competencia)} de ${BRL(x.valor)}?`))return;
+  mudarImpostos(l=>{const i=l.findIndex(g=>g.id===id);if(i>=0)l.splice(i,1);});
+}
+function renderImpostos(){
+  const el=document.getElementById('impostosContent');
+  if(!S.impostos){el.innerHTML=S.impostosErro?'<div class="imp-banner" style="cursor:default">Não consegui carregar o quadro. Atualize a página.</div>':'<div class="hint">Carregando…</div>';return;}
+  const t=DRE.resumoGuias(S.impostos),hj=hojeISO();
+  el.innerHTML=`${S.impostosErro?'<div class="imp-banner" style="cursor:default">Sem conexão com o banco: esta é a última cópia salva neste aparelho.</div>':''}
+<div style="font-size:.8rem;color:var(--muted)">Total em aberto (valor original, sem multa e juros)</div><div class="imp-total">${BRL(t.aberto)}</div>
+${t.parcelado?`<div style="font-size:.82rem;color:var(--muted)">Parcelado: ${BRL(t.parcelado)} (fora do total em aberto)</div>`:''}
+<div class="imp-wrap"><table class="imp-t"><thead><tr><th>Competência</th><th class="n">Valor original</th><th>Vencimento</th><th>Status</th><th>Data do pagamento</th><th class="n">Valor pago</th><th></th></tr></thead><tbody>
+${S.impostos.map(x=>{const pg=x.status==='pago',jr=pg?x.valor_pago-x.valor:0,nota=x.status!=='aberto'||!x.vencimento?'':x.vencimento<hj?'vencida':x.vencimento===hj?'vence hoje':'';
+return `<tr><td><strong>${compBR(x.competencia)}</strong></td><td class="n">${BRL(x.valor)}</td>
+<td><input type="date" aria-label="Vencimento ${compBR(x.competencia)}" value="${esc(x.vencimento||'')}" onchange="mudarGuia('${esc(x.id)}',g=>{g.vencimento=this.value||null;})">${nota?`<span class="tag-m">${nota}</span>`:''}</td>
+<td><select aria-label="Status ${compBR(x.competencia)}" onchange="statusGuia('${esc(x.id)}',this.value)">${[['aberto','em aberto'],['pago','pago'],['parcelado','parcelado']].map(([v,l])=>`<option value="${v}"${(pagando===x.id?'pago':x.status)===v?' selected':''}>${l}</option>`).join('')}</select></td>
+<td>${pg?dataBR(x.pago_em):'—'}</td><td class="n">${pg?BRL(x.valor_pago)+(jr>0.004?`<br><span style="font-size:.72rem;color:var(--muted)">multa e juros ${BRL(jr)}</span>`:''):'—'}</td>
+<td>${pg?'':`<button class="dre-row-del" style="opacity:1" title="Excluir guia" aria-label="Excluir guia ${compBR(x.competencia)}" onclick="removerGuia('${esc(x.id)}')">✕</button>`}</td></tr>`+(pagando===x.id&&!pg?`
+<tr class="pagar"><td colspan="7"><label>Data do pagamento <input type="date" id="imp-data" max="${hj}" value="${hj}"></label><label>Valor pago, com multa e juros <input type="number" step="0.01" id="imp-pago" value="${x.valor}" style="width:120px"></label><button class="rev-sync-btn" onclick="confirmarPagamento('${esc(x.id)}')">Confirmar pagamento</button> <button class="rev-sync-btn" onclick="pagando=null;renderImpostos()">Cancelar</button></td></tr>`:'');}).join('')||'<tr><td colspan="7">Nenhuma guia lançada.</td></tr>'}
+</tbody></table></div>
+<div class="imp-add"><label>Competência<input type="month" id="imp-comp" placeholder="AAAA-MM"></label><label>Valor original<input type="number" step="0.01" id="imp-valor" placeholder="0,00"></label><label>Vencimento<input type="date" id="imp-venc"></label><button class="rev-sync-btn" onclick="addGuia()">Adicionar guia</button></div>
+<div class="hint" style="padding-left:0">Guia em aberto não mexe no DRE. Ao marcar como paga, o valor original entra em "Simples pago no mês" (bloco 3) e o que passar dele, multa e juros, em "Juros e tarifas bancárias", no mês do pagamento. Se a guia for parcelada, as parcelas pagas vão em "Parcelamentos de impostos".</div>`;
+}
+
 // ── CONFIGURAÇÕES ────────────────────────────────────────────
 function renderConfig(){
   const c=S.config,pl=c.prolabore||[];
@@ -772,14 +861,14 @@ function saveConfigUI(){
 async function renderMonth(){
   const month=S.month;
   document.getElementById('monthLabel').textContent=monthLabel(month);
-  await Promise.all([loadRevCache(month),loadMonth(month),loadMonth(prevMonthOf(month)),loadVendas(month)]);
+  await Promise.all([loadRevCache(month),loadMonth(month),loadMonth(prevMonthOf(month)),loadVendas(month),loadImpostos()]);
   if(S.month!==month)return; // usuário já trocou de mês
   renderActive();
   if(revStale(month))syncRevenue();
 }
 function renderActive(){
   const tab=document.querySelector('.tab.active')?.id?.replace('tab-','');
-  if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();
+  if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();if(tab==='impostos')renderImpostos();
 }
 async function init(){
   const cfgLs=localStorage.getItem('fin_config');

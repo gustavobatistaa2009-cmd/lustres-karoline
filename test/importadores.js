@@ -93,4 +93,23 @@ eq('Separar LOJA: compra não mexe na sobra', rs.sobraCaixa - rs0.sobraCaixa, 0)
 eq('Separar LOJA: não aceita destino fora do bloco 2/estoque', DRE.separarLoja(ms, 0, 'emprestimos', 'x', 1) ? 1 : 0, 1);
 eq('Separar LOJA: não deixa passar do valor', DRE.separarLoja(mp, 0, 'admin', 'x', 9999) ? 1 : 0, 1);
 
+// Impostos em aberto: não mexe no DRE até pagar; pago entra no caixa e só multa/juros vira despesa
+const guias = [{ id: 'a', competencia: '2030-01', valor: 1000, status: 'aberto' }, { id: 'b', competencia: '2030-02', valor: 500, status: 'aberto' }];
+const mg = DRE.novoMes(), cg = mes => DRE.calcV2(mg, 10000, { tax_pct: 10 }, null, DRE.guiasPagas(guias, mes));
+const g0 = DRE.calcV2(mg, 10000, { tax_pct: 10 }, null);
+eq('Impostos: total em aberto', DRE.resumoGuias(guias).aberto, 1500);
+eq('Impostos: em aberto não muda o lucro', cg('2030-03').lucroLiquido - g0.lucroLiquido, 0);
+eq('Impostos: em aberto não muda a sobra', cg('2030-03').sobraCaixa - g0.sobraCaixa, 0);
+eq('Impostos: recusa valor menor que o original', DRE.pagarGuia(guias[0], '2030-03-10', 900) ? 1 : 0, 1);
+eq('Impostos: recusa sem data', DRE.pagarGuia(guias[0], '', 1000) ? 1 : 0, 1);
+eq('Impostos: paga com multa', DRE.pagarGuia(guias[0], '2030-03-10', 1080.55) === null ? 1 : 0, 1);
+eq('Impostos: original em Simples pago', cg('2030-03').simplesPago, 1000);
+eq('Impostos: multa e juros em juros', cg('2030-03').juros, 80.55);
+eq('Impostos: lucro cai só multa e juros', g0.lucroLiquido - cg('2030-03').lucroLiquido, 80.55);
+eq('Impostos: sobra cai o total pago', g0.sobraCaixa - cg('2030-03').sobraCaixa, 1080.55);
+eq('Impostos: outro mês não muda', cg('2030-01').sobraCaixa - g0.sobraCaixa, 0);
+eq('Impostos: total em aberto depois de pagar', DRE.resumoGuias(guias).aberto, 500);
+DRE.reabrirGuia(guias[0], 'aberto');
+eq('Impostos: reabrir desfaz tudo', cg('2030-03').sobraCaixa - g0.sobraCaixa, 0);
+
 console.log(falhas ? `\n${falhas} falha(s)` : '\nTudo certo'); process.exit(falhas ? 1 : 0);
