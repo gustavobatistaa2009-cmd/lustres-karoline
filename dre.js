@@ -24,8 +24,6 @@
   // Listas de lançamentos ({label, value}) por linha do DRE.
   const LISTAS = {
     // Bloco 1 — Operação
-    simples_itens:    { bloco: 1, label: 'Simples Nacional', icon: '🏛️' },
-    cmv_itens:        { bloco: 1, label: 'CMV', icon: '📦' },
     frete_compra:     { bloco: 1, label: 'Frete de compra (transportadoras de fornecedores)', icon: '🚛' },
     taxa_cartao:      { bloco: 1, label: 'Outras taxas de cartão (manuais)', icon: '💳' },
     frete_pago:       { bloco: 1, label: 'Frete de venda pago (Correios, Olist Envios)', icon: '🚚' },
@@ -42,21 +40,26 @@
     sistemas:         { bloco: 2, label: 'Sistemas', icon: '💻' },
     admin:            { bloco: 2, label: 'Administrativo', icon: '📋' },
     marketing_fixo:   { bloco: 2, label: 'Marketing fixo', icon: '📢' },
-    cartoes_classificar: { bloco: 2, label: 'Faturas de cartão — a classificar', icon: '❓' },
     juros_tarifas:    { bloco: 2, label: 'Juros e tarifas bancárias', icon: '🏦' },
     nao_recorrentes:  { bloco: 2, label: 'Itens não recorrentes', icon: '⚠️' },
     // Bloco 3 — Caixa (fora do resultado)
     caixa_pessoal:    { bloco: 3, label: 'Retiradas e despesas pessoais', icon: '👤', pessoa: true },
+    a_confirmar:      { bloco: 3, label: 'A confirmar — fila de aprovação', icon: '⏳' },
+    cartao_antecipado: { bloco: 3, label: 'Fatura do mês seguinte paga antecipadamente', icon: '⏩' },
+    simples_itens:    { bloco: 3, label: 'Simples pago no mês (guia de outro mês)', icon: '🏛️' },
     emprestimos:      { bloco: 3, label: 'Empréstimos — parcelas', icon: '🏧' },
     parcelamentos:    { bloco: 3, label: 'Parcelamentos de impostos', icon: '📑' },
     consorcios:       { bloco: 3, label: 'Consórcios', icon: '🔁' },
     compras_mercadoria: { bloco: 3, label: 'Compras de mercadoria (estoque)', icon: '🛒' },
     caixa_outros:     { bloco: 3, label: 'Outras saídas de caixa', icon: '💸' },
+    // Faturas de cartão que VENCEM no mês. O valor é distribuído nas linhas acima,
+    // com lançamentos marcados origem:'cartao'; o que faltar distribuir aparece no bloco 2.
+    cartao_faturas:   { bloco: 0, label: 'Faturas de cartão que vencem no mês', icon: '💳' },
   };
 
   const CONFIG_PADRAO = { cmv_pct: 46, tax_pct: 11.5, provisao_pct: 19.44, trafego_imposto_pct: 12.5, prolabore: [] };
 
-  const ESQUEMA = 3;
+  const ESQUEMA = 4;
   const RE_FRETE_COMPRA = /transportad|expresso|santíssimo|santissimo|jc ?log|frete de compra/i;
   const RE_EMBALAGEM = /embalag/i;
   const RE_FRETE_VENDA = /correios|olist envios|frete de venda|jadlog|loggi|sedex/i;
@@ -64,9 +67,21 @@
   // Atualiza meses v2 salvos com regras antigas (esquema < 3): separa frete de compra e embalagens.
   function migra(m) {
     if ((m.esquema || 2) >= ESQUEMA) return m;
+    if ((m.esquema || 2) < 3) {
     m.frete_compra = m.frete_compra || []; m.embalagens = m.embalagens || [];
     m.frete_pago = (m.frete_pago || []).filter(x => RE_FRETE_COMPRA.test(x.label || '') ? (m.frete_compra.push(x), false) : true);
     m.admin = (m.admin || []).filter(x => RE_EMBALAGEM.test(x.label || '') ? (m.embalagens.push(x), false) : true);
+    }
+    if ((m.esquema || 2) < 4) {
+      // Esquema 4: CMV passa a ser o custo dos produtos vendidos (Olist). As compras pagas vão para o
+      // bloco 3 como compra de estoque. Faturas de cartão passam a ser distribuídas; o que não estiver
+      // distribuído continua pesando no bloco 2.
+      m.compras_mercadoria = (m.compras_mercadoria || []).concat(m.cmv_itens || []);
+      m.cartao_faturas = (m.cartao_faturas || []).concat(m.cartoes_classificar || []);
+      const sp = sumItems(m.simples_itens);
+      if (sp > 0 && m.simples_guia == null) m.simples_guia = sp;
+      delete m.cmv_itens; delete m.cartoes_classificar;
+    }
     m.esquema = ESQUEMA;
     return m;
   }
@@ -86,7 +101,8 @@
     m.devolucoes = (+c.devolucoes || 0) + (+c.descontos || 0);
     m.folha = (c.folha || []).map(e => ({ name: e.name, salario: +e.salario || 0, vt: +e.vt || 0, comissao: +e.comissao || 0, ferias: +e.ferias || 0 }));
     (c.impostos_itens || []).forEach(x => put('simples_itens', x));
-    (c.cmv_itens || []).forEach(x => put('cmv_itens', x));
+    if (sumItems(c.impostos_itens) > 0) m.simples_guia = sumItems(c.impostos_itens);
+    (c.cmv_itens || []).forEach(x => put('compras_mercadoria', x));
     ['ocupacao', 'utilidades', 'encargos'].forEach(k => (c[k] || []).forEach(x => put(k, x)));
     (c.comercial || []).forEach(x => put('rt', x));
     (c.marketing || []).forEach(x => put(/facebook|instagram|meta|google ads|facebk/i.test(x.label) ? 'trafego' : 'marketing_fixo', x));
@@ -96,7 +112,7 @@
     });
     (c.sistemas || []).forEach(x => put(/vindi|yapay|gateway|pagar\.me|mercado ?pago/i.test(x.label) ? 'taxa_cartao' : 'sistemas', x));
     (c.admin || []).forEach(x => put(/contabil|contador/i.test(x.label) ? 'contabilidade' : 'admin', x));
-    (c.cartoes || []).forEach(x => put('cartoes_classificar', x));
+    (c.cartoes || []).forEach(x => put('cartao_faturas', x));
     (c.financeiro || []).forEach(x => put(/maquin|mdr|cielo|rede|vindi|taxa cart/i.test(x.label) ? 'taxa_cartao' : 'juros_tarifas', x));
     (c.fora_dre || []).forEach(x => {
       const l = x.label || '';
@@ -125,20 +141,36 @@
     const r = { recBruta };
     // Bloco 1
     r.devolucoes = +m.devolucoes || 0;
+    // Simples do mês: guia real (competência do mês) quando lançada; senão estimativa.
     r.simplesEst = recBruta * cfg.tax_pct / 100;
-    r.simplesReal = S('simples_itens');
-    r.simplesTipo = r.simplesReal > 0 ? 'real' : 'estimado';
-    r.simples = r.simplesReal > 0 ? r.simplesReal : r.simplesEst;
+    r.simplesGuia = m.simples_guia != null && m.simples_guia !== '' ? +m.simples_guia || 0 : null;
+    r.simplesTipo = r.simplesGuia != null ? 'real' : 'estimado';
+    r.simples = r.simplesGuia != null ? r.simplesGuia : r.simplesEst;
+    r.simplesPago = S('simples_itens');   // guias pagas no mês (normalmente do mês anterior) — bloco 3
     // Frete cobrado do cliente: está dentro da receita do Olist e vai para a conta de passagem do frete.
     r.freteCobradoFonte = m.frete_cobrado_manual != null && m.frete_cobrado_manual !== '' ? 'manual' : (vendas && vendas.frete_cobrado != null ? 'olist' : null);
     r.freteCobrado = r.freteCobradoFonte === 'manual' ? +m.frete_cobrado_manual || 0 : r.freteCobradoFonte === 'olist' ? +vendas.frete_cobrado || 0 : 0;
     r.recLiquida = recBruta - r.devolucoes - r.freteCobrado - r.simples;
-    // CMV = compras (ou estimativa) + frete de compra
-    r.cmvReal = S('cmv_itens');
-    r.cmvMetodo = r.cmvReal > 0 ? 'compras' : 'estimado';
-    r.cmvMercadoria = r.cmvReal > 0 ? r.cmvReal : recBruta * cfg.cmv_pct / 100;
+    // CMV = custo dos produtos vendidos no mês (custo do Olist × quantidade).
+    // Produto sem custo cadastrado: venda × cmv_pct (estimado). Nunca as compras pagas.
+    const cv = vendas && vendas.cmv;
+    if (cv) {
+      r.cmvCustoReal = +cv.custo_real || 0;
+      r.cmvVendaSemCusto = +cv.venda_sem_custo || 0;
+      r.cmvVendaItens = +cv.venda_itens || 0;
+      r.cmvEstimado = r.cmvVendaSemCusto * cfg.cmv_pct / 100;
+      r.cmvPctReal = r.cmvVendaItens > 0 ? (r.cmvVendaItens - r.cmvVendaSemCusto) / r.cmvVendaItens * 100 : 0;
+      r.cmvMetodo = r.cmvVendaSemCusto > 0 ? 'olist + estimado' : 'olist';
+    } else {
+      r.cmvCustoReal = 0; r.cmvVendaItens = 0; r.cmvPctReal = 0;
+      r.cmvVendaSemCusto = Math.max(0, recBruta - r.freteCobrado);
+      r.cmvEstimado = r.cmvVendaSemCusto * cfg.cmv_pct / 100;
+      r.cmvMetodo = 'estimado';
+    }
+    r.cmvMercadoria = r.cmvCustoReal + r.cmvEstimado;
     r.freteCompra = S('frete_compra');
-    r.freteCompraPct = r.cmvReal > 0 ? r.freteCompra / r.cmvReal * 100 : 0;
+    r.compras = S('compras_mercadoria');
+    r.freteCompraPct = r.compras > 0 ? r.freteCompra / r.compras * 100 : 0;
     r.cmv = r.cmvMercadoria + r.freteCompra;
     r.lucroBruto = r.recLiquida - r.cmv;
     // Taxas: relatórios importados (Rede, Vindi) + lançamentos manuais não cobertos por eles
@@ -158,8 +190,10 @@
     r.comVendedores = r.comFolha + S('com_vendedores');
     r.comEletricistas = S('com_eletricistas');
     r.rt = S('rt');
-    r.trafegoMeta = S('trafego');
-    r.trafego = r.trafegoMeta * (1 + cfg.trafego_imposto_pct / 100);
+    // Valor do gerenciador da Meta recebe o imposto; o que vem da fatura (com_imposto) já está cheio.
+    r.trafegoMeta = (m.trafego || []).filter(x => !x.com_imposto).reduce((t, x) => t + (+x.value || 0), 0);
+    r.trafegoCobrado = (m.trafego || []).filter(x => x.com_imposto).reduce((t, x) => t + (+x.value || 0), 0);
+    r.trafego = r.trafegoMeta * (1 + cfg.trafego_imposto_pct / 100) + r.trafegoCobrado;
     r.custosVariaveis = r.taxaCartao - r.freteDiferenca + r.embalagens + r.comVendedores + r.comEletricistas + r.rt + r.trafego;
     r.mc = r.lucroBruto - r.custosVariaveis;
     r.mcPct = recBruta > 0 ? r.mc / recBruta * 100 : 0;
@@ -170,7 +204,14 @@
     r.folhaFixa = r.salarios + r.vt + r.provisao;
     r.prolabore = (cfg.prolabore || []).reduce((s, p) => s + (+p.valor || 0), 0);
     r.fixos = {};
-    ['ocupacao', 'utilidades', 'encargos', 'contabilidade', 'sistemas', 'admin', 'marketing_fixo', 'cartoes_classificar'].forEach(k => { r.fixos[k] = S(k); });
+    ['ocupacao', 'utilidades', 'encargos', 'contabilidade', 'sistemas', 'admin', 'marketing_fixo'].forEach(k => { r.fixos[k] = S(k); });
+    // Faturas de cartão: o que venceu no mês e ainda não foi distribuído pesa aqui.
+    r.cartaoFaturas = S('cartao_faturas');
+    r.cartaoPorLinha = {};
+    Object.keys(LISTAS).forEach(k => { if (k === 'cartao_faturas') return; const v = (m[k] || []).filter(x => x.origem === 'cartao').reduce((t, x) => t + (+x.value || 0), 0); if (v) r.cartaoPorLinha[k] = v; });
+    r.cartaoDistribuido = Object.values(r.cartaoPorLinha).reduce((t, v) => t + v, 0);
+    r.cartaoNaoDistribuido = Math.round((r.cartaoFaturas - r.cartaoDistribuido) * 100) / 100;
+    r.fixos.cartao_nao_distribuido = Math.max(0, r.cartaoNaoDistribuido);
     r.fixosTotal = Object.values(r.fixos).reduce((s, v) => s + v, 0);
     r.ebitda = r.mc - r.folhaFixa - r.prolabore - r.fixosTotal;
     r.juros = S('juros_tarifas');
@@ -190,9 +231,14 @@
     r.emprestimos = S('emprestimos');
     r.parcelamentos = S('parcelamentos');
     r.consorcios = S('consorcios');
-    r.compras = S('compras_mercadoria');
+    r.aConfirmar = S('a_confirmar');
+    r.cartaoAntecipado = S('cartao_antecipado');
     r.caixaOutros = S('caixa_outros');
-    r.caixaTotal = r.pessoalExcedente + r.decimoPago - r.provisao + r.emprestimos + r.parcelamentos + r.consorcios + r.compras + r.caixaOutros;
+    // Custos do resultado que não saíram do caixa no mês (voltam para a sobra)
+    r.naoCaixa = r.cmvMercadoria + r.provisao + r.simples;
+    // Saídas de caixa que não são despesa do mês
+    r.saidasForaResultado = r.compras + r.cartaoAntecipado + r.aConfirmar + r.pessoalExcedente + r.decimoPago + r.simplesPago + r.emprestimos + r.parcelamentos + r.consorcios + r.caixaOutros;
+    r.caixaTotal = r.saidasForaResultado - r.naoCaixa;
     r.sobraCaixa = r.lucroLiquido - r.caixaTotal;
     return r;
   }
@@ -309,7 +355,26 @@
     return r;
   }
 
-  const api = { num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
+  // CMV a partir dos itens vendidos ({id, q, v, n}) e do custo cadastrado no Olist ({id: {c, n}}).
+  function cmvDeItens(itens, custos) {
+    const r = { custo_real: 0, venda_itens: 0, venda_sem_custo: 0, itens: 0, itens_sem_custo: 0, produtos: 0, produtos_sem_custo: 0, sem_custo: [], fonte: 'Olist: preco_custo do produto × quantidade vendida' };
+    const porProd = {};
+    (itens || []).forEach(x => {
+      const c = +((custos || {})[x.id] || {}).c || 0, venda = (+x.q || 0) * (+x.v || 0);
+      r.venda_itens += venda; r.itens++;
+      if (c > 0) r.custo_real += c * (+x.q || 0);
+      else { r.venda_sem_custo += venda; r.itens_sem_custo++; }
+      const p = porProd[x.id] = porProd[x.id] || { id: x.id, n: x.n || ((custos || {})[x.id] || {}).n || '', q: 0, venda: 0, semCusto: !(c > 0) };
+      p.q += +x.q || 0; p.venda += venda;
+    });
+    const ps = Object.values(porProd);
+    r.produtos = ps.length; r.produtos_sem_custo = ps.filter(p => p.semCusto).length;
+    r.sem_custo = ps.filter(p => p.semCusto).sort((a, b) => b.venda - a.venda).slice(0, 20).map(p => ({ id: p.id, n: p.n, q: p.q, venda: Math.round(p.venda * 100) / 100 }));
+    ['custo_real', 'venda_itens', 'venda_sem_custo'].forEach(k => { r[k] = Math.round(r[k] * 100) / 100; });
+    return r;
+  }
+
+  const api = { cmvDeItens, num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.DRE = api;
 })(typeof window !== 'undefined' ? window : this);

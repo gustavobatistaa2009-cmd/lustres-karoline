@@ -161,7 +161,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .bloco-t{font-size:.95rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
 .bloco-s{font-size:.75rem;color:var(--muted)}
 .badge{display:inline-block;font-size:.62rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:2px 7px;border-radius:20px;margin-left:8px;vertical-align:middle}
-.badge.est{background:#FEF3C7;color:#92400E}.badge.real{background:#DCFCE7;color:#166534}.badge.prov{background:#E0E7FF;color:#3730A3}
+.badge.est{background:#FEF3C7;color:#92400E}.dre-row.cartao{box-shadow:inset 3px 0 0 #8B5CF6}.tag-c{font-size:.62rem;font-weight:700;color:#6D28D9;background:#EDE9FE;border-radius:10px;padding:1px 6px;margin-left:6px;white-space:nowrap}
+.dist-form{display:flex;flex-wrap:wrap;gap:8px;padding:10px 18px;border-top:1px solid var(--border);align-items:center}.dist-form select,.dist-form input{border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:.82rem}
+.fila-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:9px 18px;border-bottom:1px solid var(--border)}.fila-row .l{flex:1;min-width:180px;font-size:.85rem}.fila-row button{border:1px solid var(--border);background:#fff;border-radius:6px;padding:4px 10px;font-size:.78rem;cursor:pointer}.badge.real{background:#DCFCE7;color:#166534}.badge.prov{background:#E0E7FF;color:#3730A3}
 .hint{padding:8px 18px;font-size:.75rem;color:var(--muted)}
 .mc-card{background:#EFF6FF;border:2px solid #3B82F6;border-radius:var(--r);padding:14px 18px;display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;margin-top:12px}
 .mc-card .l{font-weight:800;color:#1D4ED8;font-size:.92rem}
@@ -333,8 +335,9 @@ async function loadVendas(month){
   if(v){S.vendas[month]=v;localStorage.setItem(k,JSON.stringify(v));}
 }
 function saveVendas(month){const k='fin_vendas_'+month;localStorage.setItem(k,JSON.stringify(S.vendas[month]));sbSave(k,S.vendas[month]);}
-// Soma o frete dos pedidos do mês no Olist (somente leitura; ~1 consulta por pedido)
-let freteBusy=false;
+// Busca no Olist, pedido a pedido (somente leitura): frete cobrado e custo dos produtos vendidos (CMV).
+// Custo = preco_custo do cadastro do produto. Produtos sem custo ficam marcados e o DRE estima com cmv_pct.
+let freteBusy=false,custoCache=null;
 async function buscarFreteOlist(){
   if(freteBusy)return;freteBusy=true;
   const month=S.month,[y,mm]=month.split('-'),dim=new Date(y,mm,0).getDate();
@@ -348,13 +351,23 @@ async function buscarFreteOlist(){
       ids.push(...(r.pedidos||[]).map(p=>p.pedido).filter(p=>!REV_EXCLUDE.has(p.situacao)).map(p=>p.id));
       if(page>=parseInt(r.numero_paginas||1))break;page++;
     }
-    let frete=0;
+    let frete=0;const itens=[];
     for(let i=0;i<ids.length;i++){
-      st.innerHTML=`<span class="spinner"></span> Frete no Olist ${i+1}/${ids.length}`;
-      const r=await chamar('pedido.obter.php',{id:ids[i]});frete+=parseFloat(r.pedido?.valor_frete||0);
+      st.innerHTML=`<span class="spinner"></span> Pedidos no Olist ${i+1}/${ids.length}`;
+      const p=(await chamar('pedido.obter.php',{id:ids[i]})).pedido||{};frete+=parseFloat(p.valor_frete||0);
+      (p.itens||[]).forEach(x=>{const it=x.item||x;itens.push({id:String(it.id_produto),q:parseFloat(it.quantidade||0),v:parseFloat(it.valor_unitario||0),n:it.descricao||''});});
     }
-    S.vendas[month]={...(S.vendas[month]||{}),frete_cobrado:Math.round(frete*100)/100,pedidos:ids.length,atualizado_em:new Date().toISOString()};
-    saveVendas(month);st.textContent='Frete atualizado ✓';if(S.month===month)renderDRE();
+    if(!custoCache)custoCache=(await sbLoad('fin_produtos_custo'))||{};
+    const faltam=[...new Set(itens.map(x=>x.id))].filter(id=>!custoCache[id]||!(custoCache[id].c>0));
+    for(let i=0;i<faltam.length;i++){
+      st.innerHTML=`<span class="spinner"></span> Custo dos produtos ${i+1}/${faltam.length}`;
+      const pr=(await chamar('produto.obter.php',{id:faltam[i]})).produto||{};
+      custoCache[faltam[i]]={c:parseFloat(pr.preco_custo||0),n:pr.nome||'',em:new Date().toISOString().slice(0,10)};
+      if(i%25===24)sbSave('fin_produtos_custo',custoCache);
+    }
+    if(faltam.length)sbSave('fin_produtos_custo',custoCache);
+    S.vendas[month]={...(S.vendas[month]||{}),frete_cobrado:Math.round(frete*100)/100,pedidos:ids.length,cmv:DRE.cmvDeItens(itens,custoCache),atualizado_em:new Date().toISOString()};
+    saveVendas(month);st.textContent='Frete e CMV atualizados ✓';if(S.month===month)renderDRE();
   }catch(e){st.textContent='Erro: '+e.message;}
   freteBusy=false;setTimeout(()=>{st.textContent='Pronto';},5000);
 }
@@ -421,6 +434,20 @@ function rerender(){
     if(fid){const el=document.querySelector(`[data-fid="${fid}"]`);if(el)el.focus();}
   },0);
 }
+function setGuia(val){getMes(S.month).simples_guia=val===''?null:parseFloat(val);saveMonth(S.month);rerender();}
+const DESTINOS_CARTAO={compras_mercadoria:'Compra de mercadoria (estoque · bloco 3)',trafego:'Tráfego pago (bloco 1)',frete_pago:'Frete de venda pago (conta de passagem)',embalagens:'Embalagens (bloco 1)',sistemas:'Sistemas (bloco 2)',marketing_fixo:'Marketing fixo (bloco 2)',admin:'Administrativo (bloco 2)',a_confirmar:'A confirmar (fila de aprovação)',caixa_pessoal:'Despesa pessoal (bloco 3)'};
+function distribuirCartao(){
+  const d=document.getElementById('dist-dest').value,l=document.getElementById('dist-lbl').value.trim(),v=parseFloat(document.getElementById('dist-val').value||0);
+  if(!v)return;const m=getMes(S.month);
+  const it={label:l||('Fatura do cartão — '+DESTINOS_CARTAO[d].replace(/ \(.*/,'')),value:v,origem:'cartao'};
+  if(d==='trafego')it.com_imposto=true;if(d==='caixa_pessoal')it.pessoa='A atribuir';
+  m[d].push(it);saveMonth(S.month);expanded.add('cartoes');rerender();
+}
+function aprovar(i,dest){
+  const m=getMes(S.month),x=m.a_confirmar[i];if(!x)return;m.a_confirmar.splice(i,1);
+  const it={...x,aprovado_em:new Date().toISOString().slice(0,10)};if(dest==='caixa_pessoal')it.pessoa=it.pessoa||'A atribuir';
+  m[dest].push(it);saveMonth(S.month);rerender();
+}
 function setDev(val){getMes(S.month).devolucoes=parseFloat(val||0);saveMonth(S.month);rerender();}
 function setRevManual(val){S.revenue[S.month]=parseFloat(val||0);saveRevCache(S.month,S.revenue[S.month]);rerender();}
 function addItem(k){const m=getMes(S.month);m[k].push(L[k].pessoa?{pessoa:'',label:'',value:0}:{label:'',value:0});saveMonth(S.month);rerender();}
@@ -449,7 +476,7 @@ function section(id,icon,label,total,base,body,badge='',headVal=null){
 }
 function rows(k,base,marca){
   const items=getMes(S.month)[k]||[],pes=!!L[k].pessoa;
-  return items.map((x,i)=>`<div class="dre-row${pes?' pes':''}"${marca&&marca(i)?' style="opacity:.55;text-decoration:line-through" title="Substituída pelo relatório importado (fica guardada, não soma)"':''}>
+  return items.map((x,i)=>`<div class="dre-row${pes?' pes':''}${x.origem==='cartao'?' cartao':''}"${x.origem==='cartao'?' title="Veio da fatura do cartão"':''}${marca&&marca(i)?' style="opacity:.55;text-decoration:line-through" title="Substituída pelo relatório importado (fica guardada, não soma)"':''}>
     ${pes?`<input class="pes-in" data-fid="${k}-${i}-p" value="${esc(x.pessoa)}" placeholder="Pessoa" onchange="updateItem('${k}',${i},'pessoa',this.value)">`:''}
     <div class="dre-row-label"><input class="lbl" data-fid="${k}-${i}-l" type="text" value="${esc(x.label)}" placeholder="Descrição" onchange="updateItem('${k}',${i},'label',this.value)"></div>
     <input class="val" data-fid="${k}-${i}-v" type="number" step="0.01" value="${x.value||''}" placeholder="0,00" onchange="updateItem('${k}',${i},'value',this.value)">
@@ -541,18 +568,23 @@ function renderDRE(){
     <button class="rev-sync-btn" onclick="buscarFreteOlist()" title="Soma o frete de cada pedido do mês no Olist (leva alguns minutos)">🔄 Olist</button>
     <input type="number" step="0.01" data-fid="frete-cob" value="${m.frete_cobrado_manual!=null?m.frete_cobrado_manual:''}" placeholder="${r.freteCobradoFonte==='olist'?r.freteCobrado.toFixed(2):'0,00'}" title="Deixe vazio para usar o valor do Olist" style="border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:.87rem;width:120px;text-align:right;outline:none" onchange="setFreteManual(this.value)">
     <span class="dre-fixed-pct">${pct(r.freteCobrado,base)}</span>
-  </div></div></div>`;
-  h+=listSection('simples_itens',base,r.simples,
-    fixedRow(`Estimativa — ${cfg.tax_pct}% da receita bruta${r.simplesReal>0?' (substituída pela guia)':''}`,r.simplesEst,base,{strike:r.simplesReal>0}),
-    'Lance a guia DAS do mês: ela substitui a estimativa.',
+  </div>
+  <div class="hint">ℹ️ A receita do Olist é o total do pedido: produtos + frete − desconto. Por isso o frete cobrado sai daqui e vai para a conta de passagem do frete.</div></div></div>`;
+  h+=section('simples','🏛️','Simples Nacional',r.simples,base,
+    fixedRow(`Estimativa — ${cfg.tax_pct}% da receita bruta${r.simplesGuia!=null?' (substituída pela guia)':''}`,r.simplesEst,base,{strike:r.simplesGuia!=null})+
+    `<div class="dre-fixed-row"><span class="dre-fixed-label">Guia DAS deste mês (competência ${monthLabel(month).toLowerCase()})</span><input type="number" step="0.01" data-fid="guia" value="${r.simplesGuia!=null?r.simplesGuia:''}" placeholder="não lançada" style="border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:.87rem;width:120px;text-align:right;outline:none" onchange="setGuia(this.value)"><span class="dre-fixed-pct">${r.simplesGuia!=null?pct(r.simplesGuia,base):''}</span></div>`+
+    '<div class="hint">💡 Lance aqui a guia da competência do mês (paga no dia 20 do mês seguinte). Enquanto ela não for lançada, vale a estimativa. Guias pagas no mês, de outros meses, ficam no bloco 3.</div>',
     `<span class="badge ${r.simplesTipo==='real'?'real':'est'}">${r.simplesTipo}</span>`);
   h+=subtotal('= Receita líquida',r.recLiquida,base);
-  h+=section('cmv_itens',L.cmv_itens.icon,'CMV',r.cmv,base,
-    (r.cmvReal>0?'':fixedRow(`Estimativa — ${cfg.cmv_pct}% da receita bruta`,r.cmvMercadoria,base))+
-    `<div class="hint" style="font-weight:700;color:var(--ink)">Mercadoria — ${BRL(r.cmvMercadoria)}</div>`+rows('cmv_itens',base)+
-    `<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">🚛 Frete de compra — ${BRL(r.freteCompra)}${r.cmvReal>0?` · ${r.freteCompraPct.toFixed(1).replace('.',',')}% das compras`:''}</div>`+rows('frete_compra',base)+
-    '<div class="hint">💡 Frete de compra = transportadoras que trazem a mercadoria dos fornecedores (Expresso Santíssimo, JC Log…). Faz parte do custo da mercadoria. Provisório: hoje o CMV usa as compras pagas no mês; a próxima fase troca pelo custo dos produtos vendidos (Olist).</div>',
-    r.cmvMetodo==='compras'?'<span class="badge prov">provisório · compras pagas</span>':`<span class="badge est">estimado ${cfg.cmv_pct}%</span>`);
+  const cv=S.vendas[month]&&S.vendas[month].cmv;
+  const semCusto=cv&&cv.sem_custo&&cv.sem_custo.length?`<table class="mini-t"><thead><tr><th>Produtos sem custo no Olist (maiores vendas)</th><th>Qtd</th><th>Venda</th></tr></thead><tbody>${cv.sem_custo.slice(0,10).map(p=>`<tr><td>${esc(p.n)}</td><td>${p.q}</td><td>${BRL(p.venda)}</td></tr>`).join('')}</tbody></table>`:'';
+  h+=section('cmv','📦','CMV — custo dos produtos vendidos',r.cmv,base,
+    (cv?fixedRow(`Custo real do Olist — ${cv.produtos-cv.produtos_sem_custo} de ${cv.produtos} produtos · ${r.cmvPctReal.toFixed(1).replace('.',',')}% da venda tem custo real`,r.cmvCustoReal,base):'')+
+    fixedRow(`<span class="badge est" style="margin:0 6px 0 0">estimado</span>${cfg.cmv_pct}% sobre ${BRL(r.cmvVendaSemCusto)} de venda ${cv?`sem custo cadastrado (${cv.produtos_sem_custo} produtos)`:'— custo do Olist ainda não buscado'}`,r.cmvEstimado,base)+
+    `<div class="dre-add-btn" onclick="buscarFreteOlist()">🔄 Buscar custo dos produtos vendidos no Olist${cv?' (atualizar)':''}</div>`+semCusto+
+    `<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">🚛 Frete de compra — ${BRL(r.freteCompra)}${r.compras>0?` · ${r.freteCompraPct.toFixed(1).replace('.',',')}% das compras do mês`:''}</div>`+rows('frete_compra',base)+
+    '<div class="hint">💡 O CMV é o custo do que foi vendido, não o que foi pago a fornecedores: as compras vão para o bloco 3, como compra de estoque. Frete de compra = transportadoras que trazem a mercadoria (Expresso Santíssimo, JC Log…).</div>',
+    cv?`<span class="badge ${r.cmvVendaSemCusto>0?'prov':'real'}">${r.cmvPctReal.toFixed(0)}% custo real</span>`:`<span class="badge est">estimado ${cfg.cmv_pct}%</span>`);
   h+=subtotal('= Lucro bruto',r.lucroBruto,base);
   h+=renderTaxas(m,r,base);
   const fd=r.freteDiferenca;
@@ -567,7 +599,7 @@ function renderDRE(){
   h+=section('com_vendedores','🏆','Comissões de vendedores',r.comVendedores,base,comFolha+rows('com_vendedores',base)+'<div class="hint">💡 As comissões lançadas na folha (bloco 2) entram aqui automaticamente.</div>');
   h+=listSection('com_eletricistas',base,r.comEletricistas,'','5% sobre as vendas indicadas por eletricistas.');
   h+=listSection('rt',base,r.rt);
-  h+=listSection('trafego',base,r.trafego,'',`Lance o valor cobrado pela Meta; o DRE soma ${cfg.trafego_imposto_pct}% de imposto${r.trafegoMeta>0?` (${BRL(r.trafegoMeta)} + ${BRL(r.trafego-r.trafegoMeta)})`:''}.`);
+  h+=listSection('trafego',base,r.trafego,'',`Valor do gerenciador da Meta: o DRE soma ${cfg.trafego_imposto_pct}% de imposto${r.trafegoMeta>0?` (${BRL(r.trafegoMeta)} + ${BRL(r.trafegoMeta*cfg.trafego_imposto_pct/100)})`:''}. Lançamentos da fatura do cartão (💳) já vêm com o imposto e entram cheios${r.trafegoCobrado>0?` (${BRL(r.trafegoCobrado)})`:''}.`);
   h+=`<div class="mc-card"><span class="l">= MARGEM DE CONTRIBUIÇÃO</span><span class="v">${BRL(r.mc)}</span><span class="p">${pct(r.mc,base)}</span></div>`;
 
   // ── BLOCO 2 ──
@@ -589,7 +621,16 @@ ${fixedRow(`Provisão de 13º e férias — ${cfg.provisao_pct}% dos salários (
   const pl=(cfg.prolabore||[]).filter(p=>p.pessoa||p.valor);
   h+=section('prolabore','🧑‍💼','Pró-labore',r.prolabore,base,(pl.length?pl.map(p=>fixedRow(esc(p.pessoa),+p.valor||0,base)).join(''):'')+`<div class="hint">💡 Valor fixo por pessoa, definido em <a href="#" onclick="goTab('config');return false">Configurações</a>.${pl.length?'':' Nenhum cadastrado ainda.'}</div>`);
   ['ocupacao','utilidades','encargos','contabilidade','sistemas','admin','marketing_fixo'].forEach(k=>{h+=listSection(k,base,r.fixos[k]);});
-  h+=listSection('cartoes_classificar',base,r.fixos.cartoes_classificar,'','Provisório: faturas inteiras ainda sem detalhamento. A fase de cartões separa fornecedores, tráfego, frete e despesas pessoais.');
+  const nd=r.cartaoNaoDistribuido;
+  h+=section('cartoes','💳','Faturas de cartão do mês — distribuição',Math.max(0,nd),base,
+    `<div class="hint" style="font-weight:700;color:var(--ink)">Faturas que vencem no mês — ${BRL(r.cartaoFaturas)}</div>`+rows('cartao_faturas',base)+
+    `<table class="mini-t"><thead><tr><th>Distribuído para</th><th>Valor</th><th>% da fatura</th></tr></thead><tbody>${Object.entries(r.cartaoPorLinha).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${esc(DESTINOS_CARTAO[k]||L[k].label)}</td><td>${BRL(v)}</td><td>${pct(v,r.cartaoFaturas)}</td></tr>`).join('')}
+     <tr><td><strong>Total distribuído</strong></td><td><strong>${BRL(r.cartaoDistribuido)}</strong></td><td>${pct(r.cartaoDistribuido,r.cartaoFaturas)}</td></tr>
+     <tr><td><strong>${nd>0.004?'Falta distribuir (pesa aqui no bloco 2)':nd<-0.004?'Distribuído a mais que as faturas':'Falta distribuir'}</strong></td><td class="${Math.abs(nd)>0.004?'red':'green'}"><strong>${BRL(nd)}</strong></td><td></td></tr></tbody></table>`+
+    `<div class="dist-form"><select id="dist-dest">${Object.entries(DESTINOS_CARTAO).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select><input id="dist-lbl" placeholder="Descrição (opcional)" style="flex:1;min-width:140px"><input id="dist-val" type="number" step="0.01" placeholder="0,00" style="width:110px;text-align:right"><button class="rev-sync-btn" onclick="distribuirCartao()">Distribuir</button></div>`+
+    '<div class="hint">💡 Entra no DRE a fatura que VENCE no mês. Cada parte vai para a sua linha (marcada com 💳 e uma faixa roxa). Pagamento antecipado da fatura do mês seguinte fica no bloco 3 e entra no resultado do mês em que ela vence.</div>',
+    Math.abs(nd)>0.004?'<span class="badge est">falta distribuir</span>':(r.cartaoFaturas>0?'<span class="badge real">distribuído</span>':''),
+    Math.abs(nd)>0.004?null:`<span class="dre-sh-total">${BRL(r.cartaoFaturas)}</span>`);
   h+=subtotal('= EBITDA',r.ebitda,base);
   h+=listSection('juros_tarifas',base,r.juros,'','Juros do cheque especial/conta garantida, tarifas e anuidades. O principal dos empréstimos fica no bloco 3.');
   h+=subtotal('= Lucro líquido operacional',r.llOperacional,base);
@@ -607,13 +648,25 @@ ${fixedRow(`Provisão de 13º e férias — ${cfg.provisao_pct}% dos salários (
   </div></div>`;
 
   // ── BLOCO 3 ──
-  h+=blocoH('3 · Caixa','saídas que não são despesa, mas tiram dinheiro do caixa');
+  h+=blocoH('3 · Caixa','do lucro à sobra de caixa do mês');
   h+=fixedRow('<strong>Lucro líquido</strong>',r.lucroLiquido,base,{plain:true});
+  h+=`<div class="hint" style="font-weight:700;color:var(--ink)">(+) Custos do resultado que não saíram do caixa no mês — ${BRL(r.naoCaixa)}</div>`;
+  h+=fixedRow('CMV da mercadoria vendida (saiu do estoque; o dinheiro saiu na compra)',r.cmvMercadoria,base,{plain:true});
+  h+=fixedRow('Provisão de 13º/férias do mês',r.provisao,base,{plain:true});
+  h+=fixedRow(`Simples do mês — vence no mês seguinte (${r.simplesTipo})`,r.simples,base,{plain:true});
+  h+=`<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">(−) Saídas de caixa que não são despesa do mês — ${BRL(r.saidasForaResultado)}</div>`;
+  h+=listSection('compras_mercadoria',base,r.compras,'',`Compras pagas a fornecedores (banco) e compras de mercadoria na fatura do cartão (💳). Viram CMV quando o produto é vendido.${r.cartaoPorLinha.compras_mercadoria?` Banco ${BRL(r.compras-r.cartaoPorLinha.compras_mercadoria)} + cartão ${BRL(r.cartaoPorLinha.compras_mercadoria)}.`:''}`);
+  h+=listSection('cartao_antecipado',base,r.cartaoAntecipado,'','Parte da fatura do mês seguinte paga neste mês. Entra no resultado do mês em que a fatura vence.');
+  const fila=m.a_confirmar||[];
+  h+=section('a_confirmar',L.a_confirmar.icon,L.a_confirmar.label,r.aConfirmar,base,
+    fila.map((x,i)=>`<div class="fila-row${x.origem==='cartao'?' cartao':''}"><span class="l">${x.label?esc(x.label):`<input class="lbl" placeholder="Descrição" onchange="updateItem('a_confirmar',${i},'label',this.value)">`}${x.origem==='cartao'?'<span class="tag-c">💳 fatura</span>':''}</span>${x.value?`<strong>${BRL(+x.value)}</strong>`:`<input class="val" type="number" step="0.01" placeholder="0,00" style="width:100px" onchange="updateItem('a_confirmar',${i},'value',this.value)">`}<button onclick="aprovar(${i},'caixa_pessoal')">👤 É pessoal</button><button onclick="aprovar(${i},'admin')">🏢 É da empresa</button></div>`).join('')+
+    `<div class="dre-add-btn" onclick="addItem('a_confirmar')">+ Adicionar à fila</div>`+'<div class="hint">💡 Enquanto não for confirmado, conta como saída de caixa (provável despesa pessoal) e fica fora do resultado. "É da empresa" leva para Administrativo (bloco 2).</div>',
+    fila.length?`<span class="badge est">${fila.length} pendente${fila.length>1?'s':''}</span>`:'');
   const resumo=r.pessoas.length?`<table class="mini-t"><thead><tr><th>Pessoa</th><th>Retirado</th><th>Pró-labore</th><th>Acima do pró-labore</th></tr></thead><tbody>
 ${r.pessoas.map(p=>`<tr><td>${esc(p.pessoa)}</td><td>${BRL(p.retirado)}</td><td>${BRL(p.prolabore)}</td><td${p.excedente>0?' class="red"':''}>${BRL(p.excedente)}</td></tr>`).join('')}</tbody></table>`:'';
   h+=section('caixa_pessoal','👤','Retiradas e despesas pessoais (acima do pró-labore)',r.pessoalExcedente,base,resumo+rows('caixa_pessoal',base)+'<div class="hint">💡 Informe a pessoa em cada lançamento. O pró-labore já está no bloco 2; aqui entra só o que passou dele.</div>');
   h+=fixedRow('13º e férias pagos no mês (vêm da folha)',r.decimoPago,base);
-  h+=fixedRow('(+) Provisão de 13º/férias do mês (não saiu do caixa)',r.provisao,base,{plain:true});
+  h+=listSection('simples_itens',base,r.simplesPago,'','Guia DAS paga neste mês referente a outro mês (normalmente o anterior).');
   ['emprestimos','parcelamentos','consorcios','caixa_outros'].forEach(k=>{h+=listSection(k,base,null,'',k==='emprestimos'?'Parcela inteira por enquanto. O painel de dívidas vai separar juros (bloco 2) e principal.':'');});
   h+=subtotal('= Sobra de caixa do mês',r.sobraCaixa,base,true);
 
@@ -683,9 +736,9 @@ function renderConfig(){
   document.getElementById('configContent').innerHTML=`
 <div class="cfg-grid">
   ${num('cfg-tax','Simples Nacional — alíquota efetiva %',c.tax_pct,'Usada enquanto a guia do mês não é lançada.')}
-  ${num('cfg-cmv','CMV estimado — % da receita',c.cmv_pct,'Usado só quando não há compras lançadas no mês.')}
+  ${num('cfg-cmv','CMV estimado — % da receita',c.cmv_pct,'Aplicado à venda dos produtos sem custo cadastrado no Olist (marcado como estimado).')}
   ${num('cfg-prov','Provisão de 13º e férias — % do salário',c.provisao_pct,'1/12 de 13º (8,33%) + 1/12 de férias com 1/3 (11,11%) = 19,44%.','0.01')}
-  ${num('cfg-traf','Imposto sobre tráfego Meta %',c.trafego_imposto_pct,'Somado ao valor cobrado pela Meta.')}
+  ${num('cfg-traf','Imposto sobre tráfego Meta %',c.trafego_imposto_pct,'Somado ao valor do gerenciador da Meta. Lançamentos da fatura do cartão já vêm com o imposto.')}
 </div>
 <div class="cfg-card" style="margin-bottom:16px"><div class="cfg-label">Pró-labore (valor fixo mensal por pessoa)</div>
   <div id="plRows">${pl.map((p,i)=>`<div style="display:flex;gap:8px;margin-bottom:8px"><input class="form-in pl-p" value="${esc(p.pessoa)}" placeholder="Pessoa (igual ao nome usado nas retiradas)"><input class="form-in pl-v" type="number" step="0.01" value="${p.valor||''}" placeholder="0,00" style="max-width:140px"><button class="dre-row-del" tabindex="-1" onclick="this.parentNode.remove()">✕</button></div>`).join('')}</div>
