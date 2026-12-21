@@ -1,0 +1,21 @@
+{
+  "receita": 100000,
+  "config": { "cmv_pct": 46, "tax_pct": 10 },
+  "custos": {
+    "devolucoes": 1000, "descontos": 0,
+    "impostos_itens": [],
+    "cmv_itens": [{ "label": "Fornecedor A", "value": 30000 }],
+    "folha": [{ "name": "Pessoa 1", "salario": 2000, "comissao": 500, "vt": 100, "ferias": 400 }],
+    "ocupacao": [{ "label": "Aluguel", "value": 3000 }],
+    "cartoes": [{ "label": "Fatura", "value": 5000 }],
+    "financeiro": [{ "label": "Juros", "value": 800 }],
+    "fora_dre": [{ "label": "Retirada", "value": 4000 }]
+  },
+  "esperado": {
+    "recBruta": 100000, "devolucoes": 1000, "recLiquida": 99000,
+    "impostos": 10000, "cmv": 30000, "lucroBruto": 59000,
+    "catTotals.pessoal": 3000, "despOpTotal": 11000,
+    "ebitda": 48000, "despFin": 800, "resultado": 47200,
+    "foraDre": 4000, "resultadoCaixa": 43200
+  }
+}
