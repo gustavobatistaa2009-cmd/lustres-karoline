@@ -26,8 +26,10 @@
     // Bloco 1 — Operação
     simples_itens:    { bloco: 1, label: 'Simples Nacional', icon: '🏛️' },
     cmv_itens:        { bloco: 1, label: 'CMV', icon: '📦' },
-    taxa_cartao:      { bloco: 1, label: 'Taxa de cartão / gateway', icon: '💳' },
-    frete_pago:       { bloco: 1, label: 'Frete pago', icon: '🚚' },
+    frete_compra:     { bloco: 1, label: 'Frete de compra (transportadoras de fornecedores)', icon: '🚛' },
+    taxa_cartao:      { bloco: 1, label: 'Outras taxas de cartão (manuais)', icon: '💳' },
+    frete_pago:       { bloco: 1, label: 'Frete de venda pago (Correios, Olist Envios)', icon: '🚚' },
+    embalagens:       { bloco: 1, label: 'Embalagens', icon: '🎁' },
     com_vendedores:   { bloco: 1, label: 'Comissões de vendedores (fora da folha)', icon: '🏆' },
     com_eletricistas: { bloco: 1, label: 'Comissões de eletricistas', icon: '🔌' },
     rt:               { bloco: 1, label: 'RT de arquitetos', icon: '📐' },
@@ -54,8 +56,23 @@
 
   const CONFIG_PADRAO = { cmv_pct: 46, tax_pct: 11.5, provisao_pct: 19.44, trafego_imposto_pct: 12.5, prolabore: [] };
 
+  const ESQUEMA = 3;
+  const RE_FRETE_COMPRA = /transportad|expresso|santíssimo|santissimo|jc ?log|frete de compra/i;
+  const RE_EMBALAGEM = /embalag/i;
+  const RE_FRETE_VENDA = /correios|olist envios|frete de venda|jadlog|loggi|sedex/i;
+
+  // Atualiza meses v2 salvos com regras antigas (esquema < 3): separa frete de compra e embalagens.
+  function migra(m) {
+    if ((m.esquema || 2) >= ESQUEMA) return m;
+    m.frete_compra = m.frete_compra || []; m.embalagens = m.embalagens || [];
+    m.frete_pago = (m.frete_pago || []).filter(x => RE_FRETE_COMPRA.test(x.label || '') ? (m.frete_compra.push(x), false) : true);
+    m.admin = (m.admin || []).filter(x => RE_EMBALAGEM.test(x.label || '') ? (m.embalagens.push(x), false) : true);
+    m.esquema = ESQUEMA;
+    return m;
+  }
+
   function novoMes() {
-    const m = { versao: 2, devolucoes: 0, folha: [] };
+    const m = { versao: 2, esquema: ESQUEMA, devolucoes: 0, folha: [] };
     Object.keys(LISTAS).forEach(k => { m[k] = []; });
     return m;
   }
@@ -73,7 +90,10 @@
     ['ocupacao', 'utilidades', 'encargos'].forEach(k => (c[k] || []).forEach(x => put(k, x)));
     (c.comercial || []).forEach(x => put('rt', x));
     (c.marketing || []).forEach(x => put(/facebook|instagram|meta|google ads|facebk/i.test(x.label) ? 'trafego' : 'marketing_fixo', x));
-    (c.logistica || []).forEach(x => put(/correios|transportad|frete|olist envios|jadlog|loggi/i.test(x.label) ? 'frete_pago' : 'admin', x));
+    (c.logistica || []).forEach(x => {
+      const l = x.label || '';
+      put(RE_FRETE_COMPRA.test(l) ? 'frete_compra' : RE_EMBALAGEM.test(l) ? 'embalagens' : RE_FRETE_VENDA.test(l) || /frete/i.test(l) ? 'frete_pago' : 'admin', x);
+    });
     (c.sistemas || []).forEach(x => put(/vindi|yapay|gateway|pagar\.me|mercado ?pago/i.test(x.label) ? 'taxa_cartao' : 'sistemas', x));
     (c.admin || []).forEach(x => put(/contabil|contador/i.test(x.label) ? 'contabilidade' : 'admin', x));
     (c.cartoes || []).forEach(x => put('cartoes_classificar', x));
@@ -94,7 +114,11 @@
     return m;
   }
 
-  function calcV2(m, recBruta, cfgIn) {
+  // Linhas manuais de taxa que o relatório importado substitui (ficam guardadas, mas não somam).
+  const RE_TAXA_REDE = /\brede\b|maquin|cielo|mdr/i, RE_TAXA_VINDI = /vindi|yapay/i;
+
+  // vendas = dados do Olist do mês ({frete_cobrado}); opcional.
+  function calcV2(m, recBruta, cfgIn, vendas) {
     const cfg = { ...CONFIG_PADRAO, ...(cfgIn || {}) };
     m = m || novoMes(); recBruta = recBruta || 0;
     const S = k => sumItems(m[k]);
@@ -105,20 +129,38 @@
     r.simplesReal = S('simples_itens');
     r.simplesTipo = r.simplesReal > 0 ? 'real' : 'estimado';
     r.simples = r.simplesReal > 0 ? r.simplesReal : r.simplesEst;
-    r.recLiquida = recBruta - r.devolucoes - r.simples;
+    // Frete cobrado do cliente: está dentro da receita do Olist e vai para a conta de passagem do frete.
+    r.freteCobradoFonte = m.frete_cobrado_manual != null && m.frete_cobrado_manual !== '' ? 'manual' : (vendas && vendas.frete_cobrado != null ? 'olist' : null);
+    r.freteCobrado = r.freteCobradoFonte === 'manual' ? +m.frete_cobrado_manual || 0 : r.freteCobradoFonte === 'olist' ? +vendas.frete_cobrado || 0 : 0;
+    r.recLiquida = recBruta - r.devolucoes - r.freteCobrado - r.simples;
+    // CMV = compras (ou estimativa) + frete de compra
     r.cmvReal = S('cmv_itens');
     r.cmvMetodo = r.cmvReal > 0 ? 'compras' : 'estimado';
-    r.cmv = r.cmvReal > 0 ? r.cmvReal : recBruta * cfg.cmv_pct / 100;
+    r.cmvMercadoria = r.cmvReal > 0 ? r.cmvReal : recBruta * cfg.cmv_pct / 100;
+    r.freteCompra = S('frete_compra');
+    r.freteCompraPct = r.cmvReal > 0 ? r.freteCompra / r.cmvReal * 100 : 0;
+    r.cmv = r.cmvMercadoria + r.freteCompra;
     r.lucroBruto = r.recLiquida - r.cmv;
-    r.taxaCartao = S('taxa_cartao');
+    // Taxas: relatórios importados (Rede, Vindi) + lançamentos manuais não cobertos por eles
+    const ti = m.taxas_import || {};
+    r.rede = ti.rede ? { mdr: +ti.rede.mdr || 0, ra: +ti.rede.ra || 0 } : null;
+    r.vindi = ti.vindi ? { site: +(ti.vindi.site && ti.vindi.site.taxa) || 0, link: +(ti.vindi.link && ti.vindi.link.taxa) || 0, juros: (+(ti.vindi.site && ti.vindi.site.juros) || 0) + (+(ti.vindi.link && ti.vindi.link.juros) || 0) } : null;
+    r.taxaManuais = (m.taxa_cartao || []).map(x => ({ ...x, substituida: !!((r.rede && RE_TAXA_REDE.test(x.label || '')) || (r.vindi && RE_TAXA_VINDI.test(x.label || ''))) }));
+    r.taxaRede = r.rede ? r.rede.mdr + r.rede.ra : 0;
+    r.taxaVindi = r.vindi ? r.vindi.site + r.vindi.link : 0;
+    r.taxaManual = r.taxaManuais.filter(x => !x.substituida).reduce((s, x) => s + (+x.value || 0), 0);
+    r.taxaCartao = r.taxaRede + r.taxaVindi + r.taxaManual;
+    // Frete de venda: conta de passagem — só a diferença entra
     r.fretePago = S('frete_pago');
+    r.freteDiferenca = r.freteCobrado - r.fretePago;   // positivo = ganho
+    r.embalagens = S('embalagens');
     r.comFolha = folhaSub(m.folha, 'comissao');
     r.comVendedores = r.comFolha + S('com_vendedores');
     r.comEletricistas = S('com_eletricistas');
     r.rt = S('rt');
     r.trafegoMeta = S('trafego');
     r.trafego = r.trafegoMeta * (1 + cfg.trafego_imposto_pct / 100);
-    r.custosVariaveis = r.taxaCartao + r.fretePago + r.comVendedores + r.comEletricistas + r.rt + r.trafego;
+    r.custosVariaveis = r.taxaCartao - r.freteDiferenca + r.embalagens + r.comVendedores + r.comEletricistas + r.rt + r.trafego;
     r.mc = r.lucroBruto - r.custosVariaveis;
     r.mcPct = recBruta > 0 ? r.mc / recBruta * 100 : 0;
     // Bloco 2
@@ -155,7 +197,114 @@
     return r;
   }
 
-  const api = { sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
+  // ── Importação de relatórios de adquirentes ──
+  const norm = t => String(t == null ? '' : t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[_\s]+/g, ' ').trim();
+  function num(v) {
+    if (typeof v === 'number') return v;
+    let t = String(v == null ? '' : v).replace(/r\$|\s|%/gi, '');
+    if (!t) return 0;
+    const neg = /^-|^\(.*\)$/.test(t); t = t.replace(/[()\-]/g, '');
+    if (t.includes(',') && t.includes('.')) t = t.lastIndexOf(',') > t.lastIndexOf('.') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
+    else if (t.includes(',')) t = t.replace(',', '.');
+    const n = parseFloat(t); return isNaN(n) ? 0 : (neg ? -n : n);
+  }
+  // Acha a linha de cabeçalho numa matriz (relatórios costumam ter linhas de título antes) e devolve objetos.
+  function linhasDeMatriz(mat, palavras) {
+    let h = -1;
+    for (let i = 0; i < Math.min(mat.length, 40); i++) {
+      const row = (mat[i] || []).map(norm);
+      if (palavras.every(p => row.some(c => c.includes(p)))) { h = i; break; }
+    }
+    if (h < 0) throw new Error('Cabeçalho não encontrado (procurei: ' + palavras.join(', ') + ')');
+    const cab = mat[h].map(norm);
+    return { cab, linhas: mat.slice(h + 1).filter(r => r && r.some(c => c !== '' && c != null)).map(r => { const o = {}; cab.forEach((c, j) => { o[c] = r[j]; }); return o; }) };
+  }
+  const acha = (cab, testes) => { for (const t of testes) { const c = cab.find(t); if (c) return c; } return null; };
+  const tem = (...ps) => c => ps.every(p => c.includes(p));
+
+  // Relatório de vendas da Rede (xlsx convertido em matriz). Só "aprovada" e "pago".
+  function parseRede(mat) {
+    const { cab, linhas } = linhasDeMatriz(mat, ['status', 'valor']);
+    const C = {
+      status: acha(cab, [tem('status')]),
+      original: acha(cab, [tem('valor', 'original'), tem('valor da venda'), tem('valor bruto')]),
+      mdr: acha(cab, [tem('valor', 'mdr'), c => c.includes('mdr') && !c.includes('%') && !c.includes('taxa')]),
+      ra: acha(cab, [tem('valor', 'recebimento automatico'), c => c.includes('recebimento automatico') && !c.includes('%') && !c.includes('taxa')]),
+      total: acha(cab, [tem('valor total', 'taxa'), tem('total', 'taxa')]),
+      liquido: acha(cab, [tem('valor', 'liquido'), tem('liquido')]),
+      modalidade: acha(cab, [tem('modalidade')]),
+      parcelas: acha(cab, [tem('parcela')]),
+      bandeira: acha(cab, [tem('bandeira')]),
+      meio: acha(cab, [tem('meio de pagamento'), tem('meio')]),
+    };
+    if (!C.status || !C.original) throw new Error('Colunas de status/valor original não encontradas no relatório da Rede');
+    const r = { bruto: 0, mdr: 0, ra: 0, total: 0, liquido: 0, vendas: 0, por_status: {}, por_modalidade: {}, colunas: C };
+    linhas.forEach(l => {
+      const st = norm(l[C.status]);
+      r.por_status[st || '(vazio)'] = (r.por_status[st || '(vazio)'] || 0) + 1;
+      if (!/^(aprovad|pag)/.test(st)) return;
+      const orig = num(l[C.original]);
+      let mdr = C.mdr ? Math.abs(num(l[C.mdr])) : null, ra = C.ra ? Math.abs(num(l[C.ra])) : null;
+      const total = C.total ? Math.abs(num(l[C.total])) : (C.liquido ? orig - num(l[C.liquido]) : (mdr || 0) + (ra || 0));
+      if (mdr == null && ra == null) mdr = total, ra = 0;
+      else if (mdr == null) mdr = total - ra;
+      else if (ra == null) ra = total - mdr;
+      const mod = [l[C.meio], l[C.modalidade]].filter(Boolean).map(String).join(' · ') || '(sem modalidade)';
+      const pm = (r.por_modalidade[mod] = r.por_modalidade[mod] || { vendas: 0, bruto: 0, taxas: 0 });
+      pm.vendas++; pm.bruto += orig; pm.taxas += total;
+      r.vendas++; r.bruto += orig; r.mdr += mdr; r.ra += ra; r.total += total; r.liquido += C.liquido ? num(l[C.liquido]) : orig - total;
+    });
+    return r;
+  }
+
+  // CSV ";" (o navegador lê em latin-1). Aceita campos entre aspas.
+  function csvParaMatriz(txt, sep = ';') {
+    const out = []; let row = [], cur = '', q = false;
+    for (let i = 0; i < txt.length; i++) {
+      const ch = txt[i];
+      if (q) { if (ch === '"') { if (txt[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === sep) { row.push(cur); cur = ''; }
+      else if (ch === '\n') { row.push(cur); out.push(row); row = []; cur = ''; }
+      else if (ch !== '\r') cur += ch;
+    }
+    if (cur !== '' || row.length) { row.push(cur); out.push(row); }
+    return out;
+  }
+
+  // Relatório da Vindi. Taxa da empresa = original − valor ao vendedor; juros do cliente = pago − original.
+  // Site = sub_store "Lustres Karoline"; link do comercial = sub_store vazio.
+  function parseVindi(mat) {
+    const { cab, linhas } = linhasDeMatriz(mat, ['original', 'vendedor']);
+    const C = {
+      status: acha(cab, [tem('status'), tem('situacao')]),
+      original: acha(cab, [tem('valor', 'original'), tem('original')]),
+      vendedor: acha(cab, [tem('valor', 'vendedor'), tem('vendedor')]),
+      pago: acha(cab, [tem('valor', 'pago'), tem('pago')]),
+      sub: acha(cab, [tem('sub store'), tem('substore'), tem('sub loja')]),
+      meio: acha(cab, [tem('forma'), tem('meio'), tem('metodo')]),
+    };
+    if (!C.original || !C.vendedor) throw new Error('Colunas de valor original / valor ao vendedor não encontradas no relatório da Vindi');
+    const ok = st => !st || (/aprovad|pag|conclu|finaliz|captur|autoriz/.test(st) && !/cancel|estorn|negad|expir|aguard|pendent|reembols|devolv|contest|recus/.test(st));
+    const r = { site: { vendas: 0, bruto: 0, taxa: 0, juros: 0 }, link: { vendas: 0, bruto: 0, taxa: 0, juros: 0 }, por_status: {}, por_meio: {}, colunas: C };
+    linhas.forEach(l => {
+      const st = C.status ? norm(l[C.status]) : '';
+      r.por_status[st || '(vazio)'] = (r.por_status[st || '(vazio)'] || 0) + 1;
+      if (!ok(st)) return;
+      const orig = num(l[C.original]), vend = num(l[C.vendedor]), pago = C.pago ? num(l[C.pago]) : orig;
+      if (!orig) return;
+      const sub = C.sub ? norm(l[C.sub]) : '';
+      const g = sub ? r.site : r.link;
+      if (sub && !sub.includes('lustres karoline')) (r.outros_sub = r.outros_sub || {})[sub] = 1;
+      g.vendas++; g.bruto += orig; g.taxa += orig - vend; g.juros += pago - orig;
+      const meio = C.meio ? String(l[C.meio] || '') : '';
+      const pm = (r.por_meio[(sub ? 'site · ' : 'link · ') + (meio || '?')] = r.por_meio[(sub ? 'site · ' : 'link · ') + (meio || '?')] || { vendas: 0, bruto: 0, taxa: 0 });
+      pm.vendas++; pm.bruto += orig; pm.taxa += orig - vend;
+    });
+    return r;
+  }
+
+  const api = { num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.DRE = api;
 })(typeof window !== 'undefined' ? window : this);

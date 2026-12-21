@@ -225,6 +225,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 </main>
 </div>
 
+<input type="file" id="upRede" accept=".xlsx,.xls,.csv" style="display:none" onchange="importar('rede',this)">
+<input type="file" id="upVindi" accept=".csv,.txt" style="display:none" onchange="importar('vindi',this)">
 <script src="dre.js"></script>
 <script>
 // ── SUPABASE ──────────────────────────────────────────────────
@@ -289,9 +291,9 @@ function todayMonth(){const d=new Date();return `${d.getFullYear()}-${String(d.g
 function mesPadrao(){const m=DRE.novoMes();m.folha=DEFAULT_FOLHA.map(e=>({...e}));return m;}
 
 // ── ESTADO ───────────────────────────────────────────────────
-const S={month:todayMonth(),config:{...DRE.CONFIG_PADRAO},revenue:{},meses:{},saved:{}};
+const S={month:todayMonth(),config:{...DRE.CONFIG_PADRAO},revenue:{},meses:{},saved:{},vendas:{}};
 function getMes(month){if(!S.meses[month])S.meses[month]=mesPadrao();return S.meses[month];}
-function calc(month){return DRE.calcV2(getMes(month),S.revenue[month]||0,S.config);}
+function calc(month){return DRE.calcV2(getMes(month),S.revenue[month]||0,S.config,S.vendas[month]);}
 
 // ── HELPERS ──────────────────────────────────────────────────
 function BRL(v){return 'R$ '+(v||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
@@ -315,7 +317,7 @@ async function loadRevCache(month){
   if(sbVal!==null){S.revenue[month]=+sbVal;localStorage.setItem(k,JSON.stringify(+sbVal));return true;}
   return false;
 }
-function normaliza(m){const base=DRE.novoMes();const out={...base,...m};Object.keys(L).forEach(k=>{if(!Array.isArray(out[k]))out[k]=[];});if(!Array.isArray(out.folha))out.folha=[];return out;}
+function normaliza(m){const base=DRE.novoMes();const out=DRE.migra({...base,...m,esquema:m.esquema||2});Object.keys(L).forEach(k=>{if(!Array.isArray(out[k]))out[k]=[];});if(!Array.isArray(out.folha))out.folha=[];return out;}
 async function loadMonth(month){
   const k2='fin_dre2_'+month;
   let v2=await sbLoad(k2);if(v2==null)v2=JSON.parse(localStorage.getItem(k2)||'null');
@@ -325,6 +327,62 @@ async function loadMonth(month){
   if(v1){S.meses[month]=normaliza(DRE.fromV1(v1));S.saved[month]=true;return;}
   if(!S.meses[month])S.meses[month]=mesPadrao();
 }
+// Dados do Olist por mês (frete cobrado etc.) em fin_vendas_AAAA-MM
+async function loadVendas(month){
+  const k='fin_vendas_'+month;let v=await sbLoad(k);if(v==null)v=JSON.parse(localStorage.getItem(k)||'null');
+  if(v){S.vendas[month]=v;localStorage.setItem(k,JSON.stringify(v));}
+}
+function saveVendas(month){const k='fin_vendas_'+month;localStorage.setItem(k,JSON.stringify(S.vendas[month]));sbSave(k,S.vendas[month]);}
+// Soma o frete dos pedidos do mês no Olist (somente leitura; ~1 consulta por pedido)
+let freteBusy=false;
+async function buscarFreteOlist(){
+  if(freteBusy)return;freteBusy=true;
+  const month=S.month,[y,mm]=month.split('-'),dim=new Date(y,mm,0).getDate();
+  const st=document.getElementById('syncStatus');
+  const chamar=async(ep,p)=>{for(let a=0;;a++){const d=await tinyFetch(ep,p);const r=d.retorno||{};if(r.status==='OK'||String(r.codigo_erro)==='20')return r;if(a>=6)throw new Error(r.erros?.[0]?.erro||'Tiny');await new Promise(ok=>setTimeout(ok,15000));}};
+  try{
+    let ids=[],page=1;
+    while(true){
+      st.innerHTML='<span class="spinner"></span> Listando pedidos...';
+      const r=await chamar('pedidos.pesquisa.php',{dataInicial:`01/${mm}/${y}`,dataFinal:`${dim}/${mm}/${y}`,pagina:page});
+      ids.push(...(r.pedidos||[]).map(p=>p.pedido).filter(p=>!REV_EXCLUDE.has(p.situacao)).map(p=>p.id));
+      if(page>=parseInt(r.numero_paginas||1))break;page++;
+    }
+    let frete=0;
+    for(let i=0;i<ids.length;i++){
+      st.innerHTML=`<span class="spinner"></span> Frete no Olist ${i+1}/${ids.length}`;
+      const r=await chamar('pedido.obter.php',{id:ids[i]});frete+=parseFloat(r.pedido?.valor_frete||0);
+    }
+    S.vendas[month]={...(S.vendas[month]||{}),frete_cobrado:Math.round(frete*100)/100,pedidos:ids.length,atualizado_em:new Date().toISOString()};
+    saveVendas(month);st.textContent='Frete atualizado ✓';if(S.month===month)renderDRE();
+  }catch(e){st.textContent='Erro: '+e.message;}
+  freteBusy=false;setTimeout(()=>{st.textContent='Pronto';},5000);
+}
+function setFreteManual(val){const m=getMes(S.month);m.frete_cobrado_manual=val===''?null:parseFloat(val);saveMonth(S.month);rerender();}
+
+// ── IMPORTAÇÃO DE RELATÓRIOS (Rede xlsx, Vindi csv) ──
+let xlsxLib=null;
+function loadXLSX(){if(window.XLSX)return Promise.resolve();if(xlsxLib)return xlsxLib;
+  xlsxLib=new Promise((ok,err)=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';sc.onload=ok;sc.onerror=()=>err(new Error('não consegui carregar o leitor de Excel'));document.head.appendChild(sc);});return xlsxLib;}
+async function matrizDoArquivo(file){
+  const buf=await file.arrayBuffer();
+  if(/\.csv$|\.txt$/i.test(file.name)){const txt=new TextDecoder('iso-8859-1').decode(buf);return [DRE.csvParaMatriz(txt,txt.split('\n')[0].includes(';')?';':',')];}
+  await loadXLSX();const wb=XLSX.read(buf,{type:'array',cellDates:false});
+  return wb.SheetNames.map(n=>XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:''}));
+}
+async function importar(tipo,input){
+  const file=input.files[0];input.value='';if(!file)return;
+  try{
+    const mats=await matrizDoArquivo(file);let res=null,erro=null;
+    for(const mat of mats){try{res=tipo==='rede'?DRE.parseRede(mat):DRE.parseVindi(mat);break;}catch(e){erro=e;}}
+    if(!res)throw erro||new Error('arquivo vazio');
+    const m=getMes(S.month);m.taxas_import=m.taxas_import||{};
+    m.taxas_import[tipo]={...res,arquivo:file.name,importado_em:new Date().toISOString()};
+    saveMonth(S.month);expanded.add('taxas');renderDRE();
+  }catch(e){alert('Não consegui importar '+file.name+':\n'+e.message);}
+}
+function removerImport(tipo){const m=getMes(S.month);if(m.taxas_import){delete m.taxas_import[tipo];saveMonth(S.month);renderDRE();}}
+
 function isFuture(month){return month>todayMonth();}
 function revStale(month){return !isFuture(month)&&(S.revenue[month]==null||month===todayMonth());}
 
@@ -382,16 +440,16 @@ function copyFromPrev(prev,cur){
 // ── COMPONENTES ──────────────────────────────────────────────
 let expanded=new Set(['folha']);
 function toggleCat(id){if(expanded.has(id))expanded.delete(id);else expanded.add(id);const s=document.getElementById('sec-'+id);if(s)s.classList.toggle('open',expanded.has(id));}
-function section(id,icon,label,total,base,body,badge=''){
+function section(id,icon,label,total,base,body,badge='',headVal=null){
   return `<div class="dre-section${expanded.has(id)?' open':''}" id="sec-${id}">
 <div class="dre-section-header" onclick="toggleCat('${id}')">
   <div class="dre-sh-left"><span class="dre-sh-icon">${icon}</span><span class="dre-sh-label">${label}</span>${badge}</div>
-  <div class="dre-sh-right"><span class="dre-sh-total${total>0?' red':''}">${neg(total)}</span><span class="dre-sh-pct">${pct(total,base)}</span><span class="dre-sh-toggle">›</span></div>
+  <div class="dre-sh-right">${headVal!=null?headVal:`<span class="dre-sh-total${total>0?' red':''}">${neg(total)}</span>`}<span class="dre-sh-pct">${pct(Math.abs(total),base)}</span><span class="dre-sh-toggle">›</span></div>
 </div><div class="dre-body">${body}</div></div>`;
 }
-function rows(k,base){
+function rows(k,base,marca){
   const items=getMes(S.month)[k]||[],pes=!!L[k].pessoa;
-  return items.map((x,i)=>`<div class="dre-row${pes?' pes':''}">
+  return items.map((x,i)=>`<div class="dre-row${pes?' pes':''}"${marca&&marca(i)?' style="opacity:.55;text-decoration:line-through" title="Substituída pelo relatório importado (fica guardada, não soma)"':''}>
     ${pes?`<input class="pes-in" data-fid="${k}-${i}-p" value="${esc(x.pessoa)}" placeholder="Pessoa" onchange="updateItem('${k}',${i},'pessoa',this.value)">`:''}
     <div class="dre-row-label"><input class="lbl" data-fid="${k}-${i}-l" type="text" value="${esc(x.label)}" placeholder="Descrição" onchange="updateItem('${k}',${i},'label',this.value)"></div>
     <input class="val" data-fid="${k}-${i}-v" type="number" step="0.01" value="${x.value||''}" placeholder="0,00" onchange="updateItem('${k}',${i},'value',this.value)">
@@ -411,6 +469,38 @@ function subtotal(label,val,base,strong){
   return `<div class="dre-subtotal"${strong?' style="background:#EFF6FF;border-top:2px solid #3B82F6"':''}><span class="dre-st-label"${strong?' style="color:#1D4ED8"':''}>${label}</span><span class="dre-st-val${val<0?' red':''}"${strong&&val>=0?' style="color:#1D4ED8"':''}>${BRL(val)}</span><span class="dre-st-pct">${pct(val,base)}</span></div>`;
 }
 function blocoH(t,s){return `<div class="bloco-h"><span class="bloco-t">${t}</span><span class="bloco-s">${s}</span></div>`;}
+
+// ── TAXAS DE CARTÃO ──────────────────────────────────────────
+function resumoImport(t,obj){
+  const st=Object.entries(obj.por_status||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ');
+  return `<div class="hint">📄 ${esc(obj.arquivo||'')} · ${new Date(obj.importado_em).toLocaleDateString('pt-BR')} · status no arquivo: ${st} <a href="#" onclick="removerImport('${t}');return false" style="color:var(--red);margin-left:8px">remover</a></div>`;
+}
+function renderTaxas(m,r,base){
+  const ti=m.taxas_import||{};let b='';
+  const fx=(l,v,extra='')=>fixedRow(l+extra,v,base);
+  b+=`<div class="hint" style="font-weight:700;color:var(--ink)">Rede (maquininha da loja, PIX e link)</div>`;
+  if(r.rede){
+    b+=fx('Rede — MDR',r.rede.mdr)+fx('Rede — recebimento automático (antecipação)',r.rede.ra);
+    const pm=ti.rede.por_modalidade||{};
+    b+=`<table class="mini-t"><thead><tr><th>Modalidade</th><th>Vendas</th><th>Bruto</th><th>Taxas</th><th>%</th></tr></thead><tbody>${Object.entries(pm).sort((a,b)=>b[1].bruto-a[1].bruto).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v.vendas}</td><td>${BRL(v.bruto)}</td><td>${BRL(v.taxas)}</td><td>${pct(v.taxas,v.bruto)}</td></tr>`).join('')}</tbody></table>`;
+    b+=resumoImport('rede',ti.rede);
+  }else b+=`<div class="hint">Nenhum relatório importado neste mês.</div>`;
+  b+=`<div class="dre-add-btn" onclick="document.getElementById('upRede').click()">📥 Importar relatório de vendas da Rede (.xlsx)</div>`;
+  b+=`<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">Vindi (PIX e cartão do site · link de pagamento do comercial)</div>`;
+  if(r.vindi){
+    b+=fx('Vindi — site',r.vindi.site,` <span style="font-size:.72rem">(${ti.vindi.site.vendas} vendas, ${pct(r.vindi.site,ti.vindi.site.bruto)})</span>`);
+    b+=fx('Vindi — link do comercial',r.vindi.link,` <span style="font-size:.72rem">(${ti.vindi.link.vendas} vendas, ${pct(r.vindi.link,ti.vindi.link.bruto)})</span>`);
+    b+=`<div class="hint">ℹ️ Juros pagos pelo cliente no parcelamento: ${BRL(r.vindi.juros)} (não é receita nem custo da empresa).</div>`;
+    b+=resumoImport('vindi',ti.vindi);
+  }else b+=`<div class="hint">Nenhum relatório importado neste mês.</div>`;
+  b+=`<div class="dre-add-btn" onclick="document.getElementById('upVindi').click()">📥 Importar relatório da Vindi (.csv)</div>`;
+  b+=`<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">Outras taxas (lançamento manual) — ${BRL(r.taxaManual)}</div>`;
+  b+=rows('taxa_cartao',base,i=>r.taxaManuais[i]&&r.taxaManuais[i].substituida);
+  if(r.taxaManuais.some(x=>x.substituida))b+=`<div class="hint">Linhas riscadas: substituídas pelo relatório importado da mesma empresa. Continuam guardadas, mas não somam.</div>`;
+  b+=`<div class="hint">💡 Sempre a taxa real do relatório, inclusive vendas em 10x sem juros no link, em que a taxa fica com a empresa.</div>`;
+  const badge=(r.rede||r.vindi)?`<span class="badge real">${[r.rede?'Rede':'',r.vindi?'Vindi':''].filter(Boolean).join(' + ')} importado</span>`:'<span class="badge est">sem relatório</span>';
+  return section('taxas','💳','Taxas de cartão e gateway',r.taxaCartao,base,b,badge);
+}
 
 // ── DRE ──────────────────────────────────────────────────────
 function renderDRE(){
@@ -444,19 +534,34 @@ function renderDRE(){
     <span class="dre-fixed-label">(-) Devoluções</span>
     <input type="number" step="0.01" data-fid="dev" value="${m.devolucoes||''}" placeholder="0,00" style="border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:.87rem;width:120px;text-align:right;outline:none" onchange="setDev(this.value)">
     <span class="dre-fixed-pct">${pct(r.devolucoes,base)}</span>
+  </div>
+  <div class="dre-fixed-row" style="grid-template-columns:1fr auto auto auto;gap:10px">
+    <span class="dre-fixed-label">(-) Frete cobrado do cliente <span style="font-size:.72rem">→ vai para a conta de frete abaixo · ${r.freteCobradoFonte==='manual'?'valor manual':r.freteCobradoFonte==='olist'?`Olist ✓ (${S.vendas[month].pedidos||'?'} pedidos)`:'ainda não buscado'}</span></span>
+    <button class="rev-sync-btn" onclick="buscarFreteOlist()" title="Soma o frete de cada pedido do mês no Olist (leva alguns minutos)">🔄 Olist</button>
+    <input type="number" step="0.01" data-fid="frete-cob" value="${m.frete_cobrado_manual!=null?m.frete_cobrado_manual:''}" placeholder="${r.freteCobradoFonte==='olist'?r.freteCobrado.toFixed(2):'0,00'}" title="Deixe vazio para usar o valor do Olist" style="border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:.87rem;width:120px;text-align:right;outline:none" onchange="setFreteManual(this.value)">
+    <span class="dre-fixed-pct">${pct(r.freteCobrado,base)}</span>
   </div></div></div>`;
   h+=listSection('simples_itens',base,r.simples,
     fixedRow(`Estimativa — ${cfg.tax_pct}% da receita bruta${r.simplesReal>0?' (substituída pela guia)':''}`,r.simplesEst,base,{strike:r.simplesReal>0}),
     'Lance a guia DAS do mês: ela substitui a estimativa.',
     `<span class="badge ${r.simplesTipo==='real'?'real':'est'}">${r.simplesTipo}</span>`);
   h+=subtotal('= Receita líquida',r.recLiquida,base);
-  h+=listSection('cmv_itens',base,r.cmv,
-    r.cmvReal>0?'':fixedRow(`Estimativa — ${cfg.cmv_pct}% da receita bruta`,r.cmv,base),
-    'Provisório: hoje o CMV usa as compras pagas no mês. A próxima fase troca pelo custo dos produtos vendidos (Olist).',
+  h+=section('cmv_itens',L.cmv_itens.icon,'CMV',r.cmv,base,
+    (r.cmvReal>0?'':fixedRow(`Estimativa — ${cfg.cmv_pct}% da receita bruta`,r.cmvMercadoria,base))+
+    `<div class="hint" style="font-weight:700;color:var(--ink)">Mercadoria — ${BRL(r.cmvMercadoria)}</div>`+rows('cmv_itens',base)+
+    `<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">🚛 Frete de compra — ${BRL(r.freteCompra)}${r.cmvReal>0?` · ${r.freteCompraPct.toFixed(1).replace('.',',')}% das compras`:''}</div>`+rows('frete_compra',base)+
+    '<div class="hint">💡 Frete de compra = transportadoras que trazem a mercadoria dos fornecedores (Expresso Santíssimo, JC Log…). Faz parte do custo da mercadoria. Provisório: hoje o CMV usa as compras pagas no mês; a próxima fase troca pelo custo dos produtos vendidos (Olist).</div>',
     r.cmvMetodo==='compras'?'<span class="badge prov">provisório · compras pagas</span>':`<span class="badge est">estimado ${cfg.cmv_pct}%</span>`);
   h+=subtotal('= Lucro bruto',r.lucroBruto,base);
-  h+=listSection('taxa_cartao',base,r.taxaCartao,'','Taxas da maquininha (Rede, Cielo) e do gateway (Vindi).');
-  h+=listSection('frete_pago',base,r.fretePago,'','Correios, transportadoras e Olist Envios.');
+  h+=renderTaxas(m,r,base);
+  const fd=r.freteDiferenca;
+  h+=section('frete','🚚','Frete de venda — conta de passagem',-fd,base,
+    `<div class="dre-fixed-row"><span class="dre-fixed-label">(+) Frete cobrado do cliente (pedidos do Olist)</span><span class="dre-fixed-val green">${BRL(r.freteCobrado)}</span><span class="dre-fixed-pct">${pct(r.freteCobrado,base)}</span></div>`+
+    `<div class="hint" style="font-weight:700;color:var(--ink)">(-) Frete pago — Correios e Olist Envios — ${BRL(r.fretePago)}</div>`+rows('frete_pago',base)+
+    `<div class="dre-fixed-row"><span class="dre-fixed-label"><strong>= Diferença ${fd>=0?'(ganho)':'(custo)'}</strong></span><span class="dre-fixed-val ${fd>=0?'green':'red'}">${fd>=0?'+ ':'- '}${BRL(Math.abs(fd))}</span><span class="dre-fixed-pct">${pct(Math.abs(fd),base)}</span></div>`+
+    `<div class="hint">💡 O cliente paga o frete na compra on-line; só a diferença entre o que ele pagou e o que a empresa pagou entra no resultado. Inclua aqui o Olist Envios pago no cartão.${r.freteCobradoFonte?'':' <strong>O frete cobrado ainda não foi buscado no Olist</strong> — use o botão 🔄 Olist na receita.'}</div>`,
+    '',`<span class="dre-sh-total ${fd>=0?'green':'red'}">${fd>=0?'+ ':'- '}${BRL(Math.abs(fd))}</span>`);
+  h+=listSection('embalagens',base,r.embalagens,'','Caixas, plástico-bolha, fitas — custo de cada venda enviada.');
   const comFolha=m.folha.filter(e=>+e.comissao>0).map(e=>fixedRow(`${esc(e.name)} <span style="font-size:.7rem">(da folha)</span>`,+e.comissao,base)).join('');
   h+=section('com_vendedores','🏆','Comissões de vendedores',r.comVendedores,base,comFolha+rows('com_vendedores',base)+'<div class="hint">💡 As comissões lançadas na folha (bloco 2) entram aqui automaticamente.</div>');
   h+=listSection('com_eletricistas',base,r.comEletricistas,'','5% sobre as vendas indicadas por eletricistas.');
@@ -559,7 +664,7 @@ function renderAnual(){
 async function loadAllAnnual(year){
   if(anualLoading)return;anualLoading=true;
   const months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`).filter(m=>!isFuture(m));
-  await Promise.all(months.flatMap(m=>[loadRevCache(m),loadMonth(m)]));
+  await Promise.all(months.flatMap(m=>[loadRevCache(m),loadMonth(m),loadVendas(m)]));
   anualLoadedYear=year;renderAnual();
   const st=document.getElementById('syncStatus');
   for(const m of months.filter(revStale)){
@@ -599,7 +704,7 @@ function saveConfigUI(){
 async function renderMonth(){
   const month=S.month;
   document.getElementById('monthLabel').textContent=monthLabel(month);
-  await Promise.all([loadRevCache(month),loadMonth(month),loadMonth(prevMonthOf(month))]);
+  await Promise.all([loadRevCache(month),loadMonth(month),loadMonth(prevMonthOf(month)),loadVendas(month)]);
   if(S.month!==month)return; // usuário já trocou de mês
   renderActive();
   if(revStale(month))syncRevenue();
