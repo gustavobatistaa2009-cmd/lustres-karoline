@@ -198,38 +198,25 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 </main>
 </div>
 
-<div id="loginOverlay" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:100;align-items:center;justify-content:center">
-  <form onsubmit="doLogin(event)" style="background:var(--bg2);padding:32px;border-radius:12px;width:min(340px,90vw);display:flex;flex-direction:column;gap:12px">
-    <div style="color:var(--gold-lt);font-weight:700;font-size:1.1rem">LK Financeiro</div>
-    <input id="loginPass" type="password" placeholder="Senha" autocomplete="current-password" class="form-in">
-    <button class="cfg-save-btn" type="submit">Entrar</button>
-    <div id="loginErr" style="color:var(--red);font-size:.8rem;min-height:1em"></div>
-  </form>
-</div>
-<script src="dre.js"></script>
 <script>
-// ── BANCO (via /api/db — a chave do Supabase fica só no servidor) ──
-function needLogin(){document.getElementById('loginOverlay').style.display='flex';setTimeout(()=>document.getElementById('loginPass').focus(),50);}
-async function apiFetch(url,opts){
-  const res=await fetch(url,{credentials:'same-origin',...opts});
-  if(res.status===401){needLogin();throw new Error('login necessário');}
-  if(!res.ok){let m=res.status;try{m=(await res.json()).error||m;}catch(e){}throw new Error(m);}
-  return res.json();
+// ── SUPABASE ──────────────────────────────────────────────────
+const SB_URL='https://ylomogxjzrnzfvcgtoxa.supabase.co';
+const SB_KEY='sb_publishable_Gp2uMQ4SdffCj4tZ5lGrWg_9HctpT2k';
+async function sbFetch(path,method='GET',body=null){
+  const opts={method,headers:{'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY,'Content-Type':'application/json','Prefer':method==='POST'?'resolution=merge-duplicates':''}};
+  if(body)opts.body=JSON.stringify(body);
+  const res=await fetch(SB_URL+'/rest/v1/'+path,opts);
+  if(!res.ok)throw new Error('SB '+res.status);
+  const txt=await res.text();return txt?JSON.parse(txt):null;
 }
-async function sbSave(chave,valor){try{await apiFetch('/api/db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chave,valor})});}catch(e){console.warn('sbSave:',e.message);}}
-async function sbLoad(chave){try{return (await apiFetch('/api/db?chave='+encodeURIComponent(chave))).valor;}catch(e){return null;}}
-async function doLogin(ev){
-  ev.preventDefault();
-  const err=document.getElementById('loginErr');err.textContent='';
-  const res=await fetch('/api/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({senha:document.getElementById('loginPass').value})});
-  if(res.ok){location.reload();return;}
-  let m='Erro ao entrar';try{m=(await res.json()).error||m;}catch(e){}
-  err.textContent=m;
-}
+async function sbSave(chave,valor){try{await sbFetch('gamificacao?on_conflict=chave','POST',{chave,valor,updated_at:new Date().toISOString()});}catch(e){console.warn('sbSave:',e.message);}}
+async function sbLoad(chave){try{const r=await sbFetch(`gamificacao?chave=eq.${chave}&select=valor`);return r&&r[0]?r[0].valor:null;}catch(e){return null;}}
 
-// ── TINY PROXY (somente leitura) ─────────────────────────────
+// ── TINY PROXY ───────────────────────────────────────────────
 async function tinyFetch(endpoint,params={}){
-  return apiFetch('/api/tiny',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint,...params})});
+  const res=await fetch('/api/tiny',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint,...params})});
+  if(!res.ok)throw new Error('Tiny proxy '+res.status);
+  return res.json();
 }
 const REV_EXCLUDE=new Set(['Cancelado','Em aberto']);
 async function loadTinyRevenue(month){
@@ -270,7 +257,18 @@ const DEFAULT_FOLHA=[
   {name:'Stefany Araújo', salario:2481.32, comissao:0, vt:0,      ferias:0},
 ];
 
-const OTHER_CATS=DRE.OTHER_CATS;
+const OTHER_CATS=[
+  {id:'ocupacao',   label:'Ocupação',           icon:'🏢', items:['Aluguel','Condomínio / IPTU']},
+  {id:'utilidades', label:'Utilidades',          icon:'⚡', items:['Energia Elétrica','Internet / Telefone','Água e Esgoto']},
+  {id:'encargos',   label:'Encargos & Benefícios',icon:'🩺', items:['FGTS','INSS / DARF','Plano de Saúde','Plano Odontológico','Sindicato']},
+  {id:'comercial',  label:'Comissões de Parceiros (RT)',icon:'🤝', items:['RT Arquitetos / Designers']},
+  {id:'marketing',  label:'Marketing & Mídia',   icon:'📣', items:['Facebook / Instagram Ads','Google Ads']},
+  {id:'logistica',  label:'Logística',           icon:'📦', items:['Frete de Vendas','Embalagens / Materiais']},
+  {id:'sistemas',   label:'Sistemas & TI',       icon:'💻', items:['ERP (Olist / Tiny)','Plataformas E-commerce']},
+  {id:'admin',      label:'Administrativo',      icon:'📋', items:['Contabilidade / Contador','Material de Escritório','Seguros','Manutenção']},
+  {id:'cartoes',    label:'Cartões Corporativos',icon:'💳', items:[]},
+  {id:'financeiro', label:'Despesas Financeiras',icon:'🏦', items:['Taxa Cartão de Crédito (MDR)','Tarifas Bancárias','Juros e Encargos']},
+];
 
 function todayMonth(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
 
@@ -287,12 +285,38 @@ function getCustos(month){if(!S.custos[month])S.custos[month]=defaultCustos();re
 // ── HELPERS ──────────────────────────────────────────────────
 function BRL(v){return 'R$ '+(v||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function pct(v,base){return base>0?((v/base)*100).toFixed(1)+'%':'—';}
-const{folhaTotal,folhaSub,sumItems}=DRE;
+function folhaTotal(f){return(f||[]).reduce((s,e)=>s+(+e.salario||0)+(+e.comissao||0)+(+e.vt||0)+(+e.ferias||0),0);}
+function folhaSub(f,field){return(f||[]).reduce((s,e)=>s+(+e[field]||0),0);}
+function sumItems(a){return(a||[]).reduce((s,x)=>s+(+x.value||0),0);}
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');}
 const LIVE_CATS=new Set(['impostos_itens','cmv_itens','fora_dre']);
 
 // ── CALCULATIONS ─────────────────────────────────────────────
-function calcDRE(month){return DRE.calcV1(getCustos(month),S.revenue[month]||0,S.config);}
+function calcDRE(month){
+  const c=getCustos(month);
+  const recBruta=S.revenue[month]||0;
+  const devolucoes=+c.devolucoes||0,descontos=+c.descontos||0;
+  const recLiquida=recBruta-devolucoes-descontos;
+  const impEst=recBruta*S.config.tax_pct/100,impReal=sumItems(c.impostos_itens);
+  const cmvEst=recBruta*S.config.cmv_pct/100,cmvReal=sumItems(c.cmv_itens);
+  const impostos=impReal>0?impReal:impEst;
+  const cmv=cmvReal>0?cmvReal:cmvEst;
+  const lucroBruto=recLiquida-impostos-cmv;
+  const catTotals={};
+  let despOpTotal=0;
+  catTotals.pessoal=folhaTotal(c.folha);
+  despOpTotal+=catTotals.pessoal;
+  OTHER_CATS.filter(cat=>cat.id!=='financeiro').forEach(cat=>{
+    const tot=(c[cat.id]||[]).reduce((s,x)=>s+(+x.value||0),0);
+    catTotals[cat.id]=tot;despOpTotal+=tot;
+  });
+  const ebitda=lucroBruto-despOpTotal;
+  const despFin=(c.financeiro||[]).reduce((s,x)=>s+(+x.value||0),0);
+  catTotals.financeiro=despFin;
+  const resultado=ebitda-despFin;
+  const foraDre=sumItems(c.fora_dre),resultadoCaixa=resultado-foraDre;
+  return{recBruta,devolucoes,descontos,recLiquida,impostos,impEst,impReal,cmv,cmvEst,cmvReal,lucroBruto,despOpTotal,ebitda,despFin,resultado,foraDre,resultadoCaixa,catTotals};
+}
 
 // ── SAVE / LOAD ───────────────────────────────────────────────
 function saveMonth(month){
@@ -699,8 +723,6 @@ function renderActive(){
   if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();
 }
 async function init(){
-  try{const r=await fetch('/api/login',{credentials:'same-origin'});if(!(await r.json()).ok){needLogin();return;}}
-  catch(e){needLogin();return;}
   const cfgLs=localStorage.getItem('fin_config');
   if(cfgLs)S.config={...S.config,...JSON.parse(cfgLs)};
   else{const cfgSb=await sbLoad('fin_config');if(cfgSb)S.config={...S.config,...cfgSb};}
