@@ -83,6 +83,14 @@ eq('Separar LOJA: veículo no bloco 2', rp.fixos.veiculo, 300);
 eq('Separar LOJA: lucro cai o valor separado', rp0.lucroLiquido - rp.lucroLiquido, 350);
 eq('Separar LOJA: sobra de caixa não muda', rp.sobraCaixa - rp0.sobraCaixa, 0);
 eq('Separar LOJA: por titular', rp.porTitular.Givaldo, 650);
+const ms = DRE.novoMes(); ms.caixa_pessoal = [{ label: 'Reembolso', value: 500 }];
+const rs0 = DRE.calcV2(JSON.parse(JSON.stringify(ms)), 10000, { tax_pct: 10 }, null);
+DRE.separarLoja(ms, 0, 'compras_mercadoria', 'Fornecedor', 120);
+const rs = DRE.calcV2(ms, 10000, { tax_pct: 10 }, null);
+eq('Separar LOJA: fornecedor vira compra de estoque', rs.compras, 120);
+eq('Separar LOJA: compra não mexe no lucro', rs.lucroLiquido - rs0.lucroLiquido, 0);
+eq('Separar LOJA: compra não mexe na sobra', rs.sobraCaixa - rs0.sobraCaixa, 0);
+eq('Separar LOJA: não aceita destino fora do bloco 2/estoque', DRE.separarLoja(ms, 0, 'emprestimos', 'x', 1) ? 1 : 0, 1);
 eq('Separar LOJA: não deixa passar do valor', DRE.separarLoja(mp, 0, 'admin', 'x', 9999) ? 1 : 0, 1);
 
 console.log(falhas ? `\n${falhas} falha(s)` : '\nTudo certo'); process.exit(falhas ? 1 : 0);

@@ -62,13 +62,14 @@
   const TITULARES = ['Vanusa', 'Givaldo', 'Gustavo'];
 
   // Regra: fatura de cartão pessoal (ou reembolso a pessoa física) paga pela empresa é retirada,
-  // exceto os itens marcados como LOJA, que saem da retirada e vão para a despesa da empresa.
+  // exceto os itens marcados como LOJA, que saem da retirada e vão para a despesa da empresa
+  // (ou para compras de estoque, quando é compra de fornecedor).
   // Tira `valor` do lançamento `idx` de caixa_pessoal e lança em `destino`. Pura: devolve erro ou null.
   function separarLoja(m, idx, destino, label, valor, marca) {
     const x = (m.caixa_pessoal || [])[idx];
     valor = Math.round((+valor || 0) * 100) / 100;
     if (!x) return 'Retirada não encontrada';
-    if (!LISTAS[destino] || LISTAS[destino].bloco !== 2) return 'Destino precisa ser uma despesa do bloco 2';
+    if (!LISTAS[destino] || (LISTAS[destino].bloco !== 2 && destino !== 'compras_mercadoria')) return 'Destino precisa ser uma despesa do bloco 2 ou compra de estoque';
     if (!(valor > 0)) return 'Valor inválido';
     if (valor > (+x.value || 0) + 0.004) return 'Valor maior que a retirada';
     x.value = Math.round(((+x.value || 0) - valor) * 100) / 100;
