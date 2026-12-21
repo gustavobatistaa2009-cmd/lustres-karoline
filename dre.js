@@ -275,14 +275,19 @@
   // Relatório da Vindi. Taxa da empresa = original − valor ao vendedor; juros do cliente = pago − original.
   // Site = sub_store "Lustres Karoline"; link do comercial = sub_store vazio.
   function parseVindi(mat) {
-    const { cab, linhas } = linhasDeMatriz(mat, ['original', 'vendedor']);
+    // A Vindi exporta às vezes com cabeçalho em português ("valor original", "valor ao vendedor")
+    // e às vezes com as chaves internas ("...price_original", "...price_seller", "...sub_store").
+    let lm;
+    try { lm = linhasDeMatriz(mat, ['original', 'vendedor']); }
+    catch (e) { lm = linhasDeMatriz(mat, ['price original', 'price seller']); }
+    const { cab, linhas } = lm;
     const C = {
       status: acha(cab, [tem('status'), tem('situacao')]),
-      original: acha(cab, [tem('valor', 'original'), tem('original')]),
-      vendedor: acha(cab, [tem('valor', 'vendedor'), tem('vendedor')]),
-      pago: acha(cab, [tem('valor', 'pago'), tem('pago')]),
-      sub: acha(cab, [tem('sub store'), tem('substore'), tem('sub loja')]),
-      meio: acha(cab, [tem('forma'), tem('meio'), tem('metodo')]),
+      original: acha(cab, [tem('valor', 'original'), tem('price original'), tem('original')]),
+      vendedor: acha(cab, [tem('valor', 'vendedor'), tem('price seller'), tem('vendedor')]),
+      pago: acha(cab, [tem('valor', 'pago'), tem('price payment'), tem('pago')]),
+      sub: acha(cab, [tem('sub store'), tem('sub_store'), tem('substore'), tem('sub loja')]),
+      meio: acha(cab, [tem('forma'), tem('payment method'), tem('meio'), tem('metodo')]),
     };
     if (!C.original || !C.vendedor) throw new Error('Colunas de valor original / valor ao vendedor não encontradas no relatório da Vindi');
     const ok = st => !st || (/aprovad|pag|conclu|finaliz|captur|autoriz/.test(st) && !/cancel|estorn|negad|expir|aguard|pendent|reembols|devolv|contest|recus/.test(st));

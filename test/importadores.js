@@ -37,4 +37,12 @@ eq('Receita líquida sem o frete cobrado', r.recLiquida, 10000 - 1000 - 1000);
 eq('CMV com frete de compra', r.cmv, 3090); eq('Frete de compra % das compras', r.freteCompraPct, 3);
 const r0 = DRE.calcV2({ ...m, frete_cobrado_manual: null }, 10000, { tax_pct: 10 }, null);
 eq('Sem frete cobrado: resultado do frete = −pago', r0.lucroBruto - r0.custosVariaveis - (r.lucroBruto - r.custosVariaveis), 0);
+// Vindi: formato real de exportação (cabeçalho com chaves internas, sem coluna de status, "R$ 1.234,56")
+const P = 'translation missing: pt-BR.report.column.order.';
+const csv2 = ['transaction', 'sub_store', 'price_original', 'price_payment', 'price_seller', 'transaction_payment_method_name', 'transaction_split'].map(c => P + c).join(';') + '\n' +
+  '1;Lustres Karoline;R$ 1.000,00;R$ 1.000,00;R$ 993,20;Pix;1\n' +
+  '2;;R$ 2.000,00;R$ 2.000,00;R$ 1.880,00;Visa;10\n';
+const v2 = DRE.parseVindi(DRE.csvParaMatriz(csv2, ';'));
+eq('Vindi (chaves internas): taxa site', v2.site.taxa, 6.8); eq('Vindi (chaves internas): taxa link', v2.link.taxa, 120);
+
 console.log(falhas ? `\n${falhas} falha(s)` : '\nTudo certo'); process.exit(falhas ? 1 : 0);
