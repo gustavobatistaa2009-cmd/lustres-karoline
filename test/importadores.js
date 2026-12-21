@@ -71,4 +71,18 @@ const csv2 = ['transaction', 'sub_store', 'price_original', 'price_payment', 'pr
 const v2 = DRE.parseVindi(DRE.csvParaMatriz(csv2, ';'));
 eq('Vindi (chaves internas): taxa site', v2.site.taxa, 6.8); eq('Vindi (chaves internas): taxa link', v2.link.taxa, 120);
 
+// Cartão pessoal pago pela empresa: itens LOJA saem da retirada para a despesa; a sobra de caixa não muda
+const mp = DRE.novoMes();
+mp.caixa_pessoal = [{ label: 'Cartão Magalu', value: 1000, pessoa: 'Sócio', titular: 'Givaldo' }];
+const rp0 = DRE.calcV2(JSON.parse(JSON.stringify(mp)), 10000, { tax_pct: 10 }, null);
+eq('Separar LOJA: sem erro', DRE.separarLoja(mp, 0, 'veiculo', 'Combustível', 300, '') === null ? 1 : 0, 1);
+DRE.separarLoja(mp, 0, 'admin', 'Serviço', 50, 'a confirmar');
+const rp = DRE.calcV2(mp, 10000, { tax_pct: 10 }, null);
+eq('Separar LOJA: retirada fica com o resto', rp.retiradas, 650);
+eq('Separar LOJA: veículo no bloco 2', rp.fixos.veiculo, 300);
+eq('Separar LOJA: lucro cai o valor separado', rp0.lucroLiquido - rp.lucroLiquido, 350);
+eq('Separar LOJA: sobra de caixa não muda', rp.sobraCaixa - rp0.sobraCaixa, 0);
+eq('Separar LOJA: por titular', rp.porTitular.Givaldo, 650);
+eq('Separar LOJA: não deixa passar do valor', DRE.separarLoja(mp, 0, 'admin', 'x', 9999) ? 1 : 0, 1);
+
 console.log(falhas ? `\n${falhas} falha(s)` : '\nTudo certo'); process.exit(falhas ? 1 : 0);
