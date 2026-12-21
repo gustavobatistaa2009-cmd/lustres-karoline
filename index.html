@@ -472,13 +472,14 @@ function blocoH(t,s){return `<div class="bloco-h"><span class="bloco-t">${t}</sp
 
 // ── TAXAS DE CARTÃO ──────────────────────────────────────────
 function resumoImport(t,obj){
-  const st=Object.entries(obj.por_status||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(' · ');
-  return `<div class="hint">📄 ${esc(obj.arquivo||'')} · ${new Date(obj.importado_em).toLocaleDateString('pt-BR')} · status no arquivo: ${st} <a href="#" onclick="removerImport('${t}');return false" style="color:var(--red);margin-left:8px">remover</a></div>`;
+  const ps=obj.por_status||{},ks=Object.keys(ps);
+  const st=ks.length===1&&ks[0]==='(vazio)'?`arquivo sem coluna de status, ${ps[ks[0]]} vendas contadas`:'status no arquivo: '+ks.map(k=>`${esc(k)}: ${ps[k]}`).join(' · ');
+  return `<div class="hint">📄 ${esc(obj.arquivo||'')} · ${new Date(obj.importado_em).toLocaleDateString('pt-BR')} · ${st} <a href="#" onclick="removerImport('${t}');return false" style="color:var(--red);margin-left:8px">remover</a></div>`;
 }
 function renderTaxas(m,r,base){
   const ti=m.taxas_import||{};let b='';
   const fx=(l,v,extra='')=>fixedRow(l+extra,v,base);
-  b+=`<div class="hint" style="font-weight:700;color:var(--ink)">Rede (maquininha da loja, PIX e link)</div>`;
+  b+=`<div class="hint" style="font-weight:700;color:var(--ink)">Rede (maquininha da loja, PIX e link)${r.rede?' — '+BRL(r.taxaRede):''}</div>`;
   if(r.rede){
     b+=fx('Rede — MDR',r.rede.mdr)+fx('Rede — recebimento automático (antecipação)',r.rede.ra);
     const pm=ti.rede.por_modalidade||{};
@@ -486,7 +487,7 @@ function renderTaxas(m,r,base){
     b+=resumoImport('rede',ti.rede);
   }else b+=`<div class="hint">Nenhum relatório importado neste mês.</div>`;
   b+=`<div class="dre-add-btn" onclick="document.getElementById('upRede').click()">📥 Importar relatório de vendas da Rede (.xlsx)</div>`;
-  b+=`<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">Vindi (PIX e cartão do site · link de pagamento do comercial)</div>`;
+  b+=`<div class="hint" style="font-weight:700;color:var(--ink);border-top:1px solid var(--border)">Vindi (PIX e cartão do site · link de pagamento do comercial)${r.vindi?' — '+BRL(r.taxaVindi):''}</div>`;
   if(r.vindi){
     b+=fx('Vindi — site',r.vindi.site,` <span style="font-size:.72rem">(${ti.vindi.site.vendas} vendas, ${pct(r.vindi.site,ti.vindi.site.bruto)})</span>`);
     b+=fx('Vindi — link do comercial',r.vindi.link,` <span style="font-size:.72rem">(${ti.vindi.link.vendas} vendas, ${pct(r.vindi.link,ti.vindi.link.bruto)})</span>`);
