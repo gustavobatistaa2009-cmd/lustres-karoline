@@ -29,14 +29,40 @@ eq('Vindi: taxa site', vindi.site.taxa, 36.8); eq('Vindi: taxa link comercial', 
 const m = DRE.novoMes();
 m.taxa_cartao = [{ label: 'Taxas maquininha (Rede)', value: 999 }, { label: 'Vindi mensalidade', value: 50 }, { label: 'Outra taxa', value: 10 }];
 m.taxas_import = { rede: { mdr: rede.mdr, ra: rede.ra }, vindi: { site: vindi.site, link: vindi.link } };
-m.frete_pago = [{ label: 'Correios', value: 700 }]; m.frete_compra = [{ label: 'Transportadora', value: 90 }]; m.cmv_itens = [{ label: 'Compras', value: 3000 }];
-const r = DRE.calcV2(m, 10000, { tax_pct: 10 }, { frete_cobrado: 1000 });
+m.frete_pago = [{ label: 'Correios', value: 700 }]; m.frete_compra = [{ label: 'Transportadora', value: 90 }]; m.compras_mercadoria = [{ label: 'Compras', value: 3000 }];
+const CMV = { custo_real: 3000, venda_itens: 9000, venda_sem_custo: 0 };
+const r = DRE.calcV2(m, 10000, { tax_pct: 10 }, { frete_cobrado: 1000, cmv: CMV });
 eq('Taxas = Rede + Vindi + manual não substituída', r.taxaCartao, 70 + 156.8 + 10);
 eq('Frete: diferença cobrado − pago', r.freteDiferenca, 300);
 eq('Receita líquida sem o frete cobrado', r.recLiquida, 10000 - 1000 - 1000);
 eq('CMV com frete de compra', r.cmv, 3090); eq('Frete de compra % das compras', r.freteCompraPct, 3);
-const r0 = DRE.calcV2({ ...m, frete_cobrado_manual: null }, 10000, { tax_pct: 10 }, null);
+const r0 = DRE.calcV2({ ...m, frete_cobrado_manual: null }, 10000, { tax_pct: 10 }, { cmv: CMV });
 eq('Sem frete cobrado: resultado do frete = −pago', r0.lucroBruto - r0.custosVariaveis - (r.lucroBruto - r.custosVariaveis), 0);
+// CMV pelo custo do Olist + estimativa só para o que não tem custo; compras vão para o caixa
+const mc = DRE.novoMes();
+mc.compras_mercadoria = [{ label: 'Fornecedor', value: 9000 }];
+mc.frete_compra = [{ label: 'Transportadora', value: 300 }];
+const rc = DRE.calcV2(mc, 20000, { tax_pct: 10, cmv_pct: 50 }, { frete_cobrado: 0, cmv: { custo_real: 6000, venda_itens: 20000, venda_sem_custo: 4000 } });
+eq('CMV: custo real + 50% da venda sem custo + frete', rc.cmv, 6000 + 2000 + 300);
+eq('CMV: % da venda com custo real', rc.cmvPctReal, 80);
+eq('Frete de compra % das compras', rc.freteCompraPct, 300 / 9000 * 100);
+eq('Compras ficam no caixa, não no CMV', rc.compras, 9000);
+
+// Faturas de cartão: distribuídas por linha; tráfego da fatura não recebe imposto de novo
+const mf = DRE.novoMes();
+mf.cartao_faturas = [{ label: 'Visa', value: 1000 }];
+mf.trafego = [{ label: 'Meta (fatura)', value: 400, origem: 'cartao', com_imposto: true }, { label: 'Meta (gerenciador)', value: 100 }];
+mf.compras_mercadoria = [{ label: 'Fornecedor (fatura)', value: 500, origem: 'cartao' }];
+const rf = DRE.calcV2(mf, 0, {}, null);
+eq('Tráfego: fatura cheia + gerenciador com 12,5%', rf.trafego, 400 + 112.5);
+eq('Cartão: distribuído', rf.cartaoDistribuido, 900);
+eq('Cartão: não distribuído pesa no bloco 2', rf.fixos.cartao_nao_distribuido, 100);
+
+// Migração do esquema 3: compras saem do CMV, faturas inteiras viram "não distribuído"
+const m3 = DRE.migra({ esquema: 3, cmv_itens: [{ label: 'F', value: 700 }], cartoes_classificar: [{ label: 'Fatura', value: 250 }] });
+eq('Migração: compras → bloco 3', DRE.sumItems(m3.compras_mercadoria), 700);
+eq('Migração: faturas → faturas do mês', DRE.sumItems(m3.cartao_faturas), 250);
+
 // Vindi: formato real de exportação (cabeçalho com chaves internas, sem coluna de status, "R$ 1.234,56")
 const P = 'translation missing: pt-BR.report.column.order.';
 const csv2 = ['transaction', 'sub_store', 'price_original', 'price_payment', 'price_seller', 'transaction_payment_method_name', 'transaction_split'].map(c => P + c).join(';') + '\n' +
