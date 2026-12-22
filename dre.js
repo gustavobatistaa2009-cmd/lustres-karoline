@@ -81,6 +81,24 @@
     return null;
   }
 
+  // Regra: a partir de dezembro/2026 o plano de saúde da família (Santa Helena) é gasto pessoal, não benefício.
+  // Lançamento em qualquer outra lista é movido (não copiado) para caixa_pessoal. Meses anteriores não mudam.
+  // Só move com valor preenchido, para não tirar a linha do lugar enquanto está sendo digitada.
+  const PESSOAL_DESDE = '2026-12', RE_PLANO_FAMILIA = /santa\s+helena/i, NOME_PLANO_FAMILIA = 'Plano de saúde da família (gasto pessoal)';
+  function moverPessoais(m, mes) {
+    if (!m || !(String(mes) >= PESSOAL_DESDE)) return 0;
+    let n = 0;
+    Object.keys(LISTAS).forEach(k => {
+      if (k === 'caixa_pessoal' || k === 'cartao_faturas' || !Array.isArray(m[k])) return;
+      m[k] = m[k].filter(x => {
+        if (!RE_PLANO_FAMILIA.test(x.label || '') || !(+x.value)) return true;
+        (m.caixa_pessoal = m.caixa_pessoal || []).push({ ...x, label: NOME_PLANO_FAMILIA + ' — ' + x.label, pessoa: 'Família' });
+        n++; return false;
+      });
+    });
+    return n;
+  }
+
   const CONFIG_PADRAO = { cmv_pct: 46, tax_pct: 11.5, provisao_pct: 19.44, trafego_imposto_pct: 12.5, prolabore: [] };
 
   const ESQUEMA = 4;
@@ -425,7 +443,7 @@
     return r;
   }
 
-  const api = { pagarGuia, reabrirGuia, resumoGuias, guiasPagas, FIXOS, TITULARES, separarLoja, cmvDeItens, num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
+  const api = { pagarGuia, reabrirGuia, resumoGuias, guiasPagas, FIXOS, TITULARES, separarLoja, moverPessoais, cmvDeItens, num, norm, linhasDeMatriz, parseRede, parseVindi, csvParaMatriz, migra, ESQUEMA, sumItems, folhaSub, folhaTotal, calcV1, calcV2, fromV1, novoMes, LISTAS, CONFIG_PADRAO };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.DRE = api;
 })(typeof window !== 'undefined' ? window : this);
