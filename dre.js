@@ -173,6 +173,7 @@
   }
 
   // Linhas manuais de taxa que o relatório importado substitui (ficam guardadas, mas não somam).
+  // Exceção: cobranca_a_parte (mensalidade, débito em conta) não está no relatório por venda e sempre soma.
   const RE_TAXA_REDE = /\brede\b|maquin|cielo|mdr/i, RE_TAXA_VINDI = /vindi|yapay/i;
 
   // ── Quadro "Impostos em aberto" (fora dos meses; não entra no DRE enquanto não for pago) ──
@@ -242,7 +243,7 @@
     const ti = m.taxas_import || {};
     r.rede = ti.rede ? { mdr: +ti.rede.mdr || 0, ra: +ti.rede.ra || 0 } : null;
     r.vindi = ti.vindi ? { site: +(ti.vindi.site && ti.vindi.site.taxa) || 0, link: +(ti.vindi.link && ti.vindi.link.taxa) || 0, juros: (+(ti.vindi.site && ti.vindi.site.juros) || 0) + (+(ti.vindi.link && ti.vindi.link.juros) || 0) } : null;
-    r.taxaManuais = (m.taxa_cartao || []).map(x => ({ ...x, substituida: !!((r.rede && RE_TAXA_REDE.test(x.label || '')) || (r.vindi && RE_TAXA_VINDI.test(x.label || ''))) }));
+    r.taxaManuais = (m.taxa_cartao || []).map(x => ({ ...x, substituida: !x.cobranca_a_parte && !!((r.rede && RE_TAXA_REDE.test(x.label || '')) || (r.vindi && RE_TAXA_VINDI.test(x.label || ''))) }));
     r.taxaRede = r.rede ? r.rede.mdr + r.rede.ra : 0;
     r.taxaVindi = r.vindi ? r.vindi.site + r.vindi.link : 0;
     r.taxaManual = r.taxaManuais.filter(x => !x.substituida).reduce((s, x) => s + (+x.value || 0), 0);

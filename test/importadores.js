@@ -124,4 +124,10 @@ eq('Plano família: linha sem valor espera', pd.admin.length, 1);
 eq('Plano família: lucro sobe só o valor movido do bloco 2', DRE.calcV2(pd, 1000, {}).lucroLiquido - DRE.calcV2(pa, 1000, {}).lucroLiquido, 300);
 eq('Plano família: sobra não muda', DRE.calcV2(pd, 1000, {}).sobraCaixa - DRE.calcV2(pa, 1000, {}).sobraCaixa, 0);
 
+// Cobrança à parte (mensalidade, débito em conta) soma mesmo com o relatório importado
+const mt = p => { const x = DRE.novoMes(); x.taxas_import = m.taxas_import; x.taxa_cartao = [{ label: 'Rede mensalidade', value: 30, ...p }]; return DRE.calcV2(x, 1000, {}); };
+eq('Taxa manual: sem a marca, o relatório substitui', mt({}).taxaManual, 0);
+eq('Taxa manual: cobrança à parte soma', mt({ cobranca_a_parte: true }).taxaManual, 30);
+eq('Taxa manual: cobrança à parte baixa o lucro', mt({}).lucroLiquido - mt({ cobranca_a_parte: true }).lucroLiquido, 30);
+
 console.log(falhas ? `\n${falhas} falha(s)` : '\nTudo certo'); process.exit(falhas ? 1 : 0);
