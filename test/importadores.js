@@ -112,4 +112,16 @@ eq('Impostos: total em aberto depois de pagar', DRE.resumoGuias(guias).aberto, 5
 DRE.reabrirGuia(guias[0], 'aberto');
 eq('Impostos: reabrir desfaz tudo', cg('2030-03').sobraCaixa - g0.sobraCaixa, 0);
 
+// Plano de saúde da família: de dezembro/2026 em diante vai para retiradas; antes disso não mexe
+const mesPlano = () => { const m = DRE.novoMes(); m.encargos = [{ label: 'Plano Santa Helena (04/12)', value: 300 }, { label: 'FGTS', value: 50 }]; m.a_confirmar = [{ label: 'SANTA  HELENA ASSIST', value: 20 }]; m.admin = [{ label: 'Santa Helena', value: 0 }]; return m; };
+const pa = mesPlano(), pd = mesPlano();
+eq('Plano família: novembro/2026 e antes não move', DRE.moverPessoais(pa, '2026-11') + DRE.moverPessoais(pa, '2026-01'), 0);
+eq('Plano família: dezembro move os dois', DRE.moverPessoais(pd, '2026-12'), 2);
+eq('Plano família: segunda passada não move de novo', DRE.moverPessoais(pd, '2027-01'), 0);
+eq('Plano família: retiradas', DRE.sumItems(pd.caixa_pessoal), 320);
+eq('Plano família: encargos fica com o resto', DRE.sumItems(pd.encargos), 50);
+eq('Plano família: linha sem valor espera', pd.admin.length, 1);
+eq('Plano família: lucro sobe só o valor movido do bloco 2', DRE.calcV2(pd, 1000, {}).lucroLiquido - DRE.calcV2(pa, 1000, {}).lucroLiquido, 300);
+eq('Plano família: sobra não muda', DRE.calcV2(pd, 1000, {}).sobraCaixa - DRE.calcV2(pa, 1000, {}).sobraCaixa, 0);
+
 console.log(falhas ? `\n${falhas} falha(s)` : '\nTudo certo'); process.exit(falhas ? 1 : 0);

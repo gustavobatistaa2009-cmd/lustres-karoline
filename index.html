@@ -187,6 +187,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .mini-t{width:100%;border-collapse:collapse;font-size:.8rem}
 .mini-t th,.mini-t td{padding:6px 18px;text-align:right;border-bottom:1px solid var(--border)}
 .mini-t th:first-child,.mini-t td:first-child{text-align:left}
+.det-t td:last-child{white-space:nowrap}.det-t .tot td{font-weight:700;border-top:2px solid var(--border)}
+.det-e summary{padding:10px 18px;font-size:.8rem;color:var(--muted);cursor:pointer}
 .mini-t th{font-size:.66rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .nf{color:var(--muted);font-style:italic;font-size:.75rem}
 .anual-table tr.mc td{background:#EFF6FF;color:#1D4ED8;font-weight:700}
@@ -324,10 +326,12 @@ const neg=v=>v>0?'- '+BRL(v):BRL(0);
 
 // ── SALVAR / CARREGAR ────────────────────────────────────────
 // v2 grava em fin_dre2_AAAA-MM. O fin_custos_AAAA-MM antigo nunca é alterado (fica como backup).
+// Devolve quantos lançamentos a regra de gasto pessoal moveu (dezembro/2026 em diante).
 function saveMonth(month){
+  const movidos=DRE.moverPessoais(S.meses[month],month);if(movidos)expanded.add('caixa_pessoal');
   const key='fin_dre2_'+month;S.saved[month]=true;
   localStorage.setItem(key,JSON.stringify(S.meses[month]));
-  sbSave(key,S.meses[month]);
+  sbSave(key,S.meses[month]);return movidos;
 }
 function saveConfig(){localStorage.setItem('fin_config',JSON.stringify(S.config));sbSave('fin_config',S.config);}
 function saveRevCache(month,val){const k='fin_rev2_'+month;localStorage.setItem(k,JSON.stringify(val));sbSave(k,val);}
@@ -342,10 +346,10 @@ function normaliza(m){const base=DRE.novoMes();const out=DRE.migra({...base,...m
 async function loadMonth(month){
   const k2='fin_dre2_'+month;
   let v2=await sbLoad(k2);if(v2==null)v2=JSON.parse(localStorage.getItem(k2)||'null');
-  if(v2){S.meses[month]=normaliza(v2);S.saved[month]=true;localStorage.setItem(k2,JSON.stringify(S.meses[month]));return;}
+  if(v2){S.meses[month]=normaliza(v2);DRE.moverPessoais(S.meses[month],month);S.saved[month]=true;localStorage.setItem(k2,JSON.stringify(S.meses[month]));return;}
   const k1='fin_custos_'+month;
   let v1=await sbLoad(k1);if(v1==null)v1=JSON.parse(localStorage.getItem(k1)||'null');
-  if(v1){S.meses[month]=normaliza(DRE.fromV1(v1));S.saved[month]=true;return;}
+  if(v1){S.meses[month]=normaliza(DRE.fromV1(v1));DRE.moverPessoais(S.meses[month],month);S.saved[month]=true;return;}
   if(!S.meses[month])S.meses[month]=mesPadrao();
 }
 // Dados do Olist por mês (frete cobrado etc.) em fin_vendas_AAAA-MM
@@ -446,11 +450,11 @@ async function syncRevenue(){
 
 // ── EDIÇÃO ───────────────────────────────────────────────────
 // Re-renderiza depois que o foco já foi para o próximo campo, e devolve o foco a ele.
-function rerender(){
+function rerender(semFoco){
   setTimeout(()=>{
     const a=document.activeElement,fid=a&&a.dataset?a.dataset.fid:null;
     renderDRE();
-    if(fid){const el=document.querySelector(`[data-fid="${fid}"]`);if(el)el.focus();}
+    if(fid&&!semFoco){const el=document.querySelector(`[data-fid="${fid}"]`);if(el)el.focus();}
   },0);
 }
 function setGuia(val){getMes(S.month).simples_guia=val===''?null:parseFloat(val);saveMonth(S.month);rerender();}
@@ -477,7 +481,7 @@ function setDev(val){getMes(S.month).devolucoes=parseFloat(val||0);saveMonth(S.m
 function setRevManual(val){S.revenue[S.month]=parseFloat(val||0);saveRevCache(S.month,S.revenue[S.month]);rerender();}
 function addItem(k){const m=getMes(S.month);m[k].push(L[k].pessoa?{pessoa:'',label:'',value:0}:{label:'',value:0});saveMonth(S.month);rerender();}
 function removeItem(k,i){const m=getMes(S.month);m[k].splice(i,1);saveMonth(S.month);rerender();}
-function updateItem(k,i,f,val){const m=getMes(S.month);if(!m[k][i])return;m[k][i][f]=f==='value'?parseFloat(val||0):val;saveMonth(S.month);if(f!=='label')rerender();}
+function updateItem(k,i,f,val){const m=getMes(S.month);if(!m[k][i])return;m[k][i][f]=f==='value'?parseFloat(val||0):val;const mv=saveMonth(S.month);if(mv||f!=='label'||k==='caixa_pessoal')rerender(mv>0);}
 function addEmployee(){getMes(S.month).folha.push({name:'',salario:0,vt:0,comissao:0,ferias:0});saveMonth(S.month);rerender();}
 function removeEmployee(i){getMes(S.month).folha.splice(i,1);saveMonth(S.month);rerender();}
 function updateEmployee(i,f,val){const e=getMes(S.month).folha[i];if(!e)return;e[f]=f==='name'?val:parseFloat(val||0);saveMonth(S.month);if(f!=='name')rerender();}
@@ -694,9 +698,11 @@ ${r.pessoas.map(p=>`<tr><td>${esc(p.pessoa)}</td><td>${BRL(p.retirado)}</td><td>
   const resumoTit=tit.length?`<table class="mini-t"><thead><tr><th>Titular do cartão</th><th>Retirado</th></tr></thead><tbody>${tit.map(([t,v])=>`<tr><td>${esc(t)}</td><td>${BRL(v)}</td></tr>`).join('')}</tbody></table>`:'';
   const cp=m.caixa_pessoal||[];
   const sep=cp.length?`<div class="dist-form"><strong style="font-size:.8rem">Separar item da LOJA:</strong><select id="sep-de">${cp.map((x,i)=>`<option value="${i}">${esc((x.label||'(sem descrição)').slice(0,50))} — ${BRL(x.value)}</option>`).join('')}</select><select id="sep-dest">${DRE.FIXOS.map(k=>`<option value="${k}">${esc(L[k].label)}</option>`).join('')}<option value="compras_mercadoria">Compra de estoque — fornecedor (bloco 3)</option></select><input id="sep-lbl" placeholder="Item (ex.: combustível)" style="flex:1;min-width:120px"><input id="sep-val" type="number" step="0.01" placeholder="0,00" style="width:100px;text-align:right"><label style="font-size:.78rem"><input type="checkbox" id="sep-conf"> a confirmar</label><button class="rev-sync-btn" onclick="separarLojaUI()">Separar</button></div>`:'';
-  h+=section('caixa_pessoal','👤','Retiradas e despesas pessoais (acima do pró-labore)',r.pessoalExcedente,base,resumo+resumoTit+rows('caixa_pessoal',base)+sep+
+  const detalhe=cp.length?`<table class="mini-t det-t"><thead><tr><th>Lançamento</th><th>Pessoa</th><th>Valor</th></tr></thead><tbody>${cp.map(x=>`<tr><td>${esc(x.label||'(sem descrição)')}</td><td>${esc(x.pessoa||'A atribuir')}</td><td>${BRL(+x.value||0)}</td></tr>`).join('')}<tr class="tot"><td>Total (${cp.length} lançamento${cp.length>1?'s':''})</td><td></td><td>${BRL(r.retiradas)}</td></tr></tbody></table>`:'';
+  h+=section('caixa_pessoal','👤','Retiradas e despesas pessoais (acima do pró-labore)',r.pessoalExcedente,base,detalhe+
+    `<details class="det-e"${expanded.has('cp-editar')||!cp.length?' open':''} ontoggle="expanded[this.open?'add':'delete']('cp-editar')"><summary>Editar lançamentos e ver por pessoa</summary>`+resumo+resumoTit+rows('caixa_pessoal',base)+sep+'</details>'+
     '<datalist id="titulares">'+DRE.TITULARES.map(t=>`<option value="${t}">`).join('')+'</datalist>'+
-    '<div class="hint">💡 Regra: fatura de cartão pessoal paga pela empresa (Carrefour Vanusa, Bradesco e Magalu Givaldo) é retirada, exceto os itens marcados como LOJA na fatura: separe cada um acima, para a despesa certa. Compra de fornecedor vai para compra de estoque. Reembolso a pessoa física só vira despesa ou estoque com os itens detalhados; o que sobrar continua retirada. O pró-labore já está no bloco 2; aqui entra só o que passou dele.</div>');
+    '<div class="hint">💡 Regra: fatura de cartão pessoal paga pela empresa (Carrefour Vanusa, Bradesco e Magalu Givaldo) é retirada, exceto os itens marcados como LOJA na fatura: separe cada um em "Editar lançamentos", para a despesa certa. Compra de fornecedor vai para compra de estoque. Reembolso a pessoa física só vira despesa ou estoque com os itens detalhados; o que sobrar continua retirada. O pró-labore já está no bloco 2; aqui entra só o que passou dele. Plano de saúde Santa Helena é da família: a partir de dezembro/2026, lançado em qualquer linha, ele vem direto para cá.</div>');
   h+=fixedRow('13º e férias pagos no mês (vêm da folha)',r.decimoPago,base);
   h+=listSection('simples_itens',base,r.simplesPago,linhasGuias(r,'principal',base),'As guias marcadas como pagas no quadro Impostos em aberto entram aqui sozinhas. Não lance de novo.');
   ['emprestimos','parcelamentos','consorcios','caixa_outros'].forEach(k=>{h+=listSection(k,base,null,'',k==='emprestimos'?'Parcela inteira por enquanto. O painel de dívidas vai separar juros (bloco 2) e principal.':'');});
