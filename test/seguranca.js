@@ -65,6 +65,13 @@ async function chama(rota, method, { body, query, cookie, origin } = {}) {
   ok('sem variáveis: rotas dão 401', (await chama('db', 'GET', { cookie, query: { chave: 'fin_a' } })).status === 401);
   usar({ ...BOAS, APP_PASSWORD: 'curta', SESSION_SECRET: 'curto' }); ok('senha ou segredo curtos são recusados', (await chama('login', 'POST', { body: { senha: 'curta' } })).status === 500);
 
+  // Chave do Supabase errada: a tela de senha avisa, sem mostrar a chave
+  usar(BOAS); resposta = () => ({ status: 200, txt: '[]' }); ok('chave do banco boa: nada a avisar', (await chama('login', 'GET')).body.falta.length === 0);
+  resposta = () => ({ status: 401, txt: '' }); ok('chave do banco recusada: avisa', /recusou/.test((await chama('login', 'GET')).body.falta.join()));
+  resposta = () => ({ status: 503, txt: '' }); ok('banco fora do ar: não culpa a chave', (await chama('login', 'GET')).body.falta.length === 0);
+  const jwt = role => 'eyJhbGciOi.' + Buffer.from(JSON.stringify({ role })).toString('base64url') + '.x'; resposta = () => ({ status: 200, txt: '[]' });
+  for (const [k, ruim] of [['sb_publishable_' + 'x', true], [jwt('anon'), true], [jwt('service_role'), false]]) { usar({ ...BOAS, SUPABASE_SERVICE_KEY: k }); const g = await chama('login', 'GET'); ok('chave ' + k.slice(0, 6) + ': ' + (ruim ? 'pública é apontada' : 'secreta passa'), (g.body.falta.length === 1) === ruim && !JSON.stringify(g.body).includes(k)); }
+
   // Nada de segredo ou salário no que vai para o navegador e para o repositório
   const raiz = path.join(__dirname, '..'), txt = ['index.html', 'dre.js', 'api/_auth.js', 'api/db.js', 'api/login.js', 'api/tiny.js'].map(a => fs.readFileSync(path.join(raiz, a), 'utf8')).join('\n');
   ok('código sem chave nem token', !/[a-f0-9]{40,}|sb_publishable_\w|sb_secret_\w|eyJ[\w-]{20}/.test(txt));

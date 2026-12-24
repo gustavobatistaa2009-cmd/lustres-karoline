@@ -1,10 +1,15 @@
 // GET: situação da sessão · POST {senha}: entra · DELETE: sai
 const { env, problemasConfig, autenticado, cookieSessao, cookieSair, iguais, corpo } = require('./_auth');
+const { problemaBanco } = require('./db');
 
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   const falta = problemasConfig();
-  if (req.method === 'GET') return res.status(200).json({ ok: autenticado(req), falta });
+  if (req.method === 'GET') {
+    const ok = autenticado(req);
+    if (!ok && !falta.length) { const p = await problemaBanco(); if (p) falta.push(p); }
+    return res.status(200).json({ ok, falta });
+  }
   if (req.method === 'DELETE') {
     res.setHeader('Set-Cookie', cookieSair());
     return res.status(200).json({ ok: true });

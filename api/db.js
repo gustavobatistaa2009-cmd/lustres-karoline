@@ -17,6 +17,16 @@ async function sb(query, opts = {}) {
   return txt ? JSON.parse(txt) : null;
 }
 
+// Diz, sem mostrar a chave, se ela é a certa e se o Supabase a aceita. '' = tudo bem.
+async function problemaBanco() {
+  const key = env('SUPABASE_SERVICE_KEY');
+  let publica = key.startsWith('sb_publishable_');
+  if (key.startsWith('eyJ')) try { publica = JSON.parse(Buffer.from(key.split('.')[1], 'base64url')).role !== 'service_role'; } catch (e) { publica = true; }
+  if (publica) return 'SUPABASE_SERVICE_KEY (é a chave pública; use a Secret key)';
+  try { await sb('?select=chave&limit=1'); return ''; }
+  catch (e) { return / 40[13]$/.test(e.message) ? 'SUPABASE_SERVICE_KEY (o Supabase recusou a chave)' : ''; }
+}
+
 module.exports = async function handler(req, res) {
   if (!exigeSessao(req, res)) return;
   if (!env('SUPABASE_SERVICE_KEY')) return res.status(500).json({ error: 'SUPABASE_SERVICE_KEY não configurada na Vercel' });
@@ -45,3 +55,4 @@ module.exports = async function handler(req, res) {
     return res.status(502).json({ error: 'banco indisponível: ' + e.message });
   }
 };
+module.exports.problemaBanco = problemaBanco;

@@ -1084,6 +1084,9 @@ async function renderMonth(){
   await Promise.all([loadRevCache(month),loadMonth(month),loadMonth(prevMonthOf(month)),loadVendas(month),loadImpostos()]);
   if(S.month!==month)return; // usuário já trocou de mês
   renderActive();
+  atualizarOlist(month); // sem await: a tela não espera o Olist
+}
+async function atualizarOlist(month){
   if(revStale(month))await syncRevenue();
   if(S.month===month&&vendasStale(month))buscarFreteOlist(true);
 }
