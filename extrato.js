@@ -230,7 +230,7 @@
     if (it.n <= 0) L.splice(L.indexOf(it), 1);
     return null;
   }
-  const paraFila = mv => ({ label: `${mv.dt.slice(8)}/${mv.dt.slice(5, 7)} · ${mv.nome || mv.memo} · ${mv.cta}`, value: mv.v, origem: 'extrato', mov: mv });
+  const paraFila = mv => ({ label: `${mv.dt.slice(8)}/${mv.dt.slice(5, 7)} · ${mv.nome || (RE_SEM_NOME.test(norm(mv.memo)) ? 'Boleto sem nome' : mv.memo)} · ${mv.cta}`, value: mv.v, origem: 'extrato', mov: mv });
 
   function lancar(m, pv, trocar) {
     const fora = {};

@@ -208,10 +208,24 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .mini-t th{font-size:.66rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .nf{color:var(--muted);font-style:italic;font-size:.75rem}
 .anual-table tr.mc td{background:#EFF6FF;color:#1D4ED8;font-weight:700}
+#login{display:none;width:min(340px,90vw);margin:18vh auto 0;background:#fff;border:1px solid var(--border);border-radius:12px;padding:28px;flex-direction:column;gap:12px}
+.login-t{font-weight:700;font-size:1.15rem}#login input{padding:11px 12px;border:1px solid var(--border);border-radius:8px;font-size:1rem}
+#login button{padding:11px;border:0;border-radius:8px;background:#1D4ED8;color:#fff;font-weight:600;font-size:.95rem;cursor:pointer}#login button:disabled{opacity:.6}
+#loginErr{color:var(--red);font-size:.82rem;min-height:1.2em}
+body.travado{display:block}body.travado #app,body.travado #avisoBanco{display:none!important}body.travado #login{display:flex}
+#avisoBanco{display:none;position:fixed;left:0;right:0;bottom:0;z-index:50;background:#FEF2F2;color:#991B1B;border-top:1px solid #FCA5A5;padding:12px 18px;font-size:.85rem;text-align:center}#avisoBanco button{margin-left:8px;border:1px solid #991B1B;background:#fff;color:#991B1B;border-radius:6px;padding:4px 10px;cursor:pointer}
+.sair-btn{margin-top:8px;width:100%;background:none;border:1px solid rgba(255,255,255,.2);border-radius:6px;color:#fff;opacity:.75;font-size:.78rem;cursor:pointer;padding:6px}.sair-btn:hover{opacity:1}
 </style>
 </head>
-<body>
-<div style="display:flex;min-height:100vh;width:100%">
+<body class="travado">
+<form id="login" onsubmit="entrar(event)">
+  <div class="login-t">LK Financeiro</div>
+  <input id="loginPass" type="password" placeholder="Senha" autocomplete="current-password" aria-label="Senha" required>
+  <button id="loginBtn" type="submit">Entrar</button>
+  <div id="loginErr" role="alert"></div>
+</form>
+<div id="avisoBanco" role="alert"></div>
+<div id="app" style="display:flex;min-height:100vh;width:100%">
 <aside class="sb">
   <div class="sb-brand">
     <div class="sb-logo">LK</div>
@@ -236,6 +250,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
   <div class="sb-bottom">
     <button class="sync-btn" id="syncBtn" onclick="syncRevenue()">🔄 Sincronizar Tiny</button>
     <div class="sb-status" id="syncStatus">Pronto</div>
+    <button class="sair-btn" onclick="sair()">Sair</button>
   </div>
 </aside>
 
@@ -271,26 +286,71 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 <script src="dre.js"></script>
 <script src="extrato.js"></script>
 <script>
-// ── SUPABASE ──────────────────────────────────────────────────
-const SB_URL='https://ylomogxjzrnzfvcgtoxa.supabase.co';
-const SB_KEY='sb_publishable_Gp2uMQ4SdffCj4tZ5lGrWg_9HctpT2k';
-async function sbFetch(path,method='GET',body=null){
-  const opts={method,headers:{'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY,'Content-Type':'application/json','Prefer':method==='POST'?'resolution=merge-duplicates':''}};
-  if(body)opts.body=JSON.stringify(body);
-  const res=await fetch(SB_URL+'/rest/v1/'+path,opts);
-  if(!res.ok)throw new Error('SB '+res.status);
-  const txt=await res.text();return txt?JSON.parse(txt):null;
+// ── SESSÃO E BANCO ───────────────────────────────────────────
+// Nada de chave aqui: a página fala só com /api/*, e o servidor fala com o Supabase e o Olist.
+let sessaoOk=false;
+function travar(){sessaoOk=false;document.body.classList.add('travado');setTimeout(()=>document.getElementById('loginPass').focus(),50);}
+async function apiFetch(url,opts){
+  const res=await fetch(url,{credentials:'same-origin',cache:'no-store',...opts});
+  if(res.status===401){travar();throw new Error('entre com a senha');}
+  if(!res.ok){let m='erro '+res.status;try{m=(await res.json()).error||m;}catch(e){}throw new Error(m);}
+  return res.json();
 }
-async function sbSave(chave,valor){try{await sbFetch('gamificacao?on_conflict=chave','POST',{chave,valor,updated_at:new Date().toISOString()});}catch(e){console.warn('sbSave:',e.message);}}
+const postJSON=(url,b)=>apiFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+const dbLer=async chave=>(await apiFetch('/api/db?chave='+encodeURIComponent(chave))).valor;
 // Leitura que avisa quando falha: usar antes de regravar uma tabela inteira, para nunca apagar o que não foi lido.
-async function sbLoadCerto(chave){const r=await sbFetch(`gamificacao?chave=eq.${chave}&select=valor`);return r&&r[0]?r[0].valor:null;}
-async function sbLoad(chave){try{const r=await sbFetch(`gamificacao?chave=eq.${chave}&select=valor`);return r&&r[0]?r[0].valor:null;}catch(e){return null;}}
+const sbLoadCerto=dbLer;
+const dbGravar=(chave,valor)=>postJSON('/api/db',{chave,valor});
+// naoLidas: a leitura falhou, então não grava por cima do que está no banco.
+// pendentes: a gravação falhou (ou a sessão venceu); fica guardada para tentar de novo.
+const naoLidas=new Set(),pendentes=new Map();
+function avisoBanco(){
+  const el=document.getElementById('avisoBanco');
+  el.innerHTML=naoLidas.size?'Não consegui ler os dados do banco. Os números podem estar incompletos e nada será salvo até recarregar. <button onclick="location.reload()">Recarregar</button>'
+    :pendentes.size?'Alteração ainda não salva. <button onclick="salvarPendentes()">Tentar de novo</button>':'';
+  el.style.display=el.innerHTML?'block':'none';
+}
+async function sbSave(chave,valor){
+  if(naoLidas.has(chave)){avisoBanco();return;}
+  const copia=JSON.parse(JSON.stringify(valor));
+  try{await dbGravar(chave,copia);pendentes.delete(chave);}
+  catch(e){pendentes.set(chave,copia);console.warn('sbSave:',e.message);}
+  avisoBanco();
+}
+async function salvarPendentes(){for(const[k,v]of[...pendentes])await sbSave(k,v);}
+async function sbLoad(chave){
+  try{const v=await dbLer(chave);naoLidas.delete(chave);return v;}
+  catch(e){naoLidas.add(chave);return null;}
+  finally{avisoBanco();}
+}
+window.addEventListener('beforeunload',e=>{if(pendentes.size)e.preventDefault();});
+// Cópias do financeiro neste aparelho: apagadas ao sair e quando não há sessão (o banco é a fonte).
+function limparAparelho(){try{Object.keys(localStorage).filter(k=>/^(fin_|lk_pedidos_)/.test(k)).forEach(k=>localStorage.removeItem(k));}catch(e){}}
+let iniciado=false;
+function destravar(){if(sessaoOk)document.body.classList.remove('travado');}
+async function entrar(ev){
+  ev.preventDefault();
+  const err=document.getElementById('loginErr'),campo=document.getElementById('loginPass'),bt=document.getElementById('loginBtn');
+  err.textContent='';bt.disabled=true;
+  try{
+    const res=await fetch('/api/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({senha:campo.value})});
+    if(!res.ok){let m='Não consegui entrar';try{m=(await res.json()).error||m;}catch(e){}err.textContent=m;return;}
+    campo.value='';sessaoOk=true;
+    await salvarPendentes();                       // sessão venceu no meio de uma edição: salva antes de reler
+    if(!iniciado||!pendentes.size)await abrir();
+    destravar();
+  }catch(e){err.textContent='Sem conexão com o servidor';}
+  finally{bt.disabled=false;}
+}
+async function sair(){
+  if(pendentes.size&&!confirm('Há alteração ainda não salva. Sair mesmo assim?'))return;
+  try{await apiFetch('/api/login',{method:'DELETE'});}catch(e){alert('Não consegui sair: '+e.message);return;}
+  pendentes.clear();limparAparelho();location.reload();
+}
 
 // ── TINY PROXY ───────────────────────────────────────────────
 async function tinyFetch(endpoint,params={}){
-  const res=await fetch('/api/tiny',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint,...params})});
-  if(!res.ok)throw new Error('Tiny proxy '+res.status);
-  return res.json();
+  return postJSON('/api/tiny',{endpoint,...params});
 }
 const REV_EXCLUDE=new Set(['Cancelado','Em aberto']);
 async function loadTinyRevenue(month){
@@ -318,24 +378,14 @@ async function loadTinyRevenue(month){
 
 // ── CONSTANTES ───────────────────────────────────────────────
 const MONTHS_PT=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
-// Salário e VT fixos. Comissão e 13º/férias sempre zerados (variam por mês).
-const DEFAULT_FOLHA=[
-  {name:'Alexandre',      salario:2526.82, vt:0,      comissao:0, ferias:0},
-  {name:'Ana Maria',      salario:989.74,  vt:275.60, comissao:0, ferias:0},
-  {name:'Estefany',       salario:2063.68, vt:275.60, comissao:0, ferias:0},
-  {name:'Gabriel',        salario:1844.32, vt:0,      comissao:0, ferias:0},
-  {name:'Luciane',        salario:1719.78, vt:0,      comissao:0, ferias:0},
-  {name:'Maicon',         salario:2170.00, vt:0,      comissao:0, ferias:0},
-  {name:'Rodrigo',        salario:2056.64, vt:0,      comissao:0, ferias:0},
-  {name:'Stefany Araújo', salario:2481.32, vt:0,      comissao:0, ferias:0},
-];
 const L=DRE.LISTAS;
 
 function todayMonth(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
-function mesPadrao(){const m=DRE.novoMes();m.folha=DEFAULT_FOLHA.map(e=>({...e}));return m;}
+// Salário e VT fixos dos meses novos vêm do banco (fin_folha_padrao). Comissão e 13º/férias variam por mês.
+function mesPadrao(){const m=DRE.novoMes();m.folha=S.folhaPadrao.map(e=>({...e,comissao:0,ferias:0}));return m;}
 
 // ── ESTADO ───────────────────────────────────────────────────
-const S={month:todayMonth(),config:{...DRE.CONFIG_PADRAO},revenue:{},meses:{},saved:{},vendas:{}};
+const S={month:todayMonth(),config:{...DRE.CONFIG_PADRAO},revenue:{},meses:{},saved:{},vendas:{},folhaPadrao:[]};
 function getMes(month){if(!S.meses[month])S.meses[month]=mesPadrao();return S.meses[month];}
 function calc(month){return DRE.calcV2(getMes(month),S.revenue[month]||0,S.config,S.vendas[month],DRE.guiasPagas(S.impostos||[],month));}
 
@@ -423,7 +473,7 @@ async function buscarFreteOlist(auto){
     guardar();
     custoCache=(await sbLoadCerto('fin_produtos_custo'))||{};
     // Relê antes de gravar e só completa produto sem custo: não troca um custo já cadastrado.
-    const novos={},saveCustos=async()=>{const t=(await sbLoadCerto('fin_produtos_custo'))||{};Object.entries(novos).forEach(([id,c])=>{if(!t[id]||!(t[id].c>0))t[id]=c;});await sbFetch('gamificacao?on_conflict=chave','POST',{chave:'fin_produtos_custo',valor:t,updated_at:new Date().toISOString()});custoCache=t;};
+    const novos={},saveCustos=async()=>{const t=(await sbLoadCerto('fin_produtos_custo'))||{};Object.entries(novos).forEach(([id,c])=>{if(!t[id]||!(t[id].c>0))t[id]=c;});await dbGravar('fin_produtos_custo',t);custoCache=t;};
     const recente=c=>auto===true&&c&&Date.now()-new Date(c.em||0)<3*864e5; // sem custo há menos de 3 dias: não pergunta de novo sozinho
     const faltam=[...new Set(itens.map(x=>x.id))].filter(id=>(!custoCache[id]||!(custoCache[id].c>0))&&!recente(custoCache[id]));
     for(let i=0;i<faltam.length;i++){
@@ -765,9 +815,8 @@ ${r.pessoas.map(p=>`<tr><td>${esc(p.pessoa)}</td><td>${BRL(p.retirado)}</td><td>
 }
 
 // ── EXTRATO DO BANCO E COMPROVANTES ──────────────────────────
-// Os arquivos são lidos aqui no navegador e não saem do computador. Só o resultado classificado é gravado,
-// e só com o login ativo: o banco ainda aceita acesso público.
-const LOGIN_ATIVO=false;
+// Os arquivos são lidos aqui no navegador e não saem do computador. Só o resultado classificado é gravado.
+const LOGIN_ATIVO=true;
 let EX=null,exMsg='',regrasExt=null;
 async function loadRegras(){regrasExt=(await sbLoad('fin_regras_extrato'))||regrasExt||[];return regrasExt;}
 async function linhasPDF(buf){
@@ -938,7 +987,7 @@ let pagando=null;
 const dataBR=d=>d?d.split('-').reverse().join('/'):'';
 const compBR=c=>c.split('-').reverse().join('/');
 function hojeISO(){const d=new Date();return `${todayMonth()}-${String(d.getDate()).padStart(2,'0')}`;}
-async function lerImpostos(){const r=await sbFetch('gamificacao?chave=eq.fin_impostos&select=valor');return (r&&r[0]&&r[0].valor.itens)||[];}
+async function lerImpostos(){const v=await dbLer('fin_impostos');return (v&&v.itens)||[];}
 async function loadImpostos(){
   try{S.impostos=await lerImpostos();S.impostosErro=false;try{localStorage.setItem('fin_impostos',JSON.stringify(S.impostos));}catch(e){}}
   catch(e){S.impostosErro=true;if(!S.impostos){try{S.impostos=JSON.parse(localStorage.getItem('fin_impostos'));}catch(e2){}}}
@@ -948,7 +997,7 @@ async function mudarImpostos(fn){
   try{
     const itens=await lerImpostos(),err=fn(itens);
     if(err){alert(err);return false;}
-    await sbFetch('gamificacao?on_conflict=chave','POST',{chave:'fin_impostos',valor:{itens},updated_at:new Date().toISOString()});
+    await dbGravar('fin_impostos',{itens});
     S.impostos=itens;S.impostosErro=false;pagando=null;renderImpostos();return true;
   }catch(e){alert('Não consegui salvar: '+e.message+'. Nada foi alterado.');renderImpostos();return false;}
 }
@@ -1035,6 +1084,9 @@ async function renderMonth(){
   await Promise.all([loadRevCache(month),loadMonth(month),loadMonth(prevMonthOf(month)),loadVendas(month),loadImpostos()]);
   if(S.month!==month)return; // usuário já trocou de mês
   renderActive();
+  atualizarOlist(month); // sem await: a tela não espera o Olist
+}
+async function atualizarOlist(month){
   if(revStale(month))await syncRevenue();
   if(S.month===month&&vendasStale(month))buscarFreteOlist(true);
 }
@@ -1042,11 +1094,21 @@ function renderActive(){
   const tab=document.querySelector('.tab.active')?.id?.replace('tab-','');
   if(tab==='dre')renderDRE();if(tab==='anual')renderAnual();if(tab==='impostos')renderImpostos();
 }
-async function init(){
+async function abrir(){
   const cfgLs=localStorage.getItem('fin_config');
-  const cfgSb=await sbLoad('fin_config');
+  const[cfgSb,folha]=await Promise.all([sbLoad('fin_config'),sbLoad('fin_folha_padrao')]);
   S.config={...DRE.CONFIG_PADRAO,...(cfgSb||(cfgLs?JSON.parse(cfgLs):{}))};
-  await renderMonth();
+  if(Array.isArray(folha))S.folhaPadrao=folha;
+  await renderMonth();iniciado=true;
+}
+async function init(){
+  try{
+    const r=await(await fetch('/api/login',{credentials:'same-origin',cache:'no-store'})).json();
+    if(r.ok){sessaoOk=true;await abrir();destravar();return;}
+    limparAparelho();
+    if(r.falta&&r.falta.length)document.getElementById('loginErr').textContent='Falta configurar na Vercel: '+r.falta.join(', ');
+  }catch(e){document.getElementById('loginErr').textContent='Sem conexão com o servidor';}
+  travar();
 }
 init();
 </script>
