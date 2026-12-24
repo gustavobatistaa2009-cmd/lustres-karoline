@@ -107,6 +107,22 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .res-breakdown-row{font-size:.8rem;color:var(--muted);margin-bottom:3px}
 
 /* ── COPY PREV ── */
+.ext{background:var(--white);border:1px solid var(--border);border-radius:var(--r);padding:14px 18px;margin-bottom:14px;box-shadow:var(--shadow);font-size:.87rem}
+.ext-top{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+.ext-top>div{flex:1;min-width:220px}
+.ext-s{font-size:.76rem;color:var(--muted);margin-top:3px;line-height:1.45}
+.ext-t{font-weight:700;margin:14px 0 6px}
+.ext-b{background:var(--gold);border:none;color:#000;font-weight:700;font-size:.82rem;padding:9px 14px;border-radius:7px;cursor:pointer}
+.ext-b:disabled{opacity:.45;cursor:not-allowed}
+.ext-k{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:6px}
+.ext-k>div{background:var(--paper);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font-size:.8rem}
+.ext-k b{font-size:1.05rem}.ext-k span{display:block;color:var(--muted);font-size:.76rem;margin-top:2px}
+.ext-av{background:#FFFBEB;border:1px solid #FDE68A;border-radius:7px;padding:9px 12px;margin:9px 0;font-size:.82rem;line-height:1.45}
+.ext-c{display:block;padding:4px 0;font-size:.82rem}
+.ext-f{display:flex;gap:10px;margin-top:12px}
+.ext details{margin-top:7px}.ext summary{cursor:pointer;font-weight:600;font-size:.82rem;padding:3px 0}
+.ext-fila{flex-wrap:wrap}.ext-fila select{max-width:260px;border:1px solid var(--border);border-radius:6px;padding:5px 7px;font-size:.8rem;background:var(--white)}
+@media(max-width:700px){.ext-k{grid-template-columns:1fr}.ext-fila select{max-width:100%;flex:1 1 100%}}
 .copy-prev-bar{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:rgba(201,168,76,.06);border:1px dashed rgba(201,168,76,.3);border-radius:8px;margin-bottom:16px}
 .copy-prev-bar span{font-size:.82rem;color:var(--muted)}
 .copy-prev-bar button{background:none;border:1px solid var(--border);color:var(--ink);font-size:.78rem;padding:5px 12px;border-radius:6px;cursor:pointer;transition:.15s}
@@ -228,6 +244,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
     <div class="page-title">DRE — Resultado do Mês</div>
     <div class="page-sub" id="dreSubTitle"></div>
     <div id="copyPrevBar"></div>
+    <div id="extBar"></div>
     <div id="dreContent"></div>
   </div>
   <div class="tab" id="tab-anual">
@@ -250,7 +267,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 
 <input type="file" id="upRede" accept=".xlsx,.xls,.csv" style="display:none" onchange="importar('rede',this)">
 <input type="file" id="upVindi" accept=".csv,.txt" style="display:none" onchange="importar('vindi',this)">
+<input type="file" id="upExt" accept=".ofx,.pdf" multiple style="display:none" onchange="importarExtratos(this)">
 <script src="dre.js"></script>
+<script src="extrato.js"></script>
 <script>
 // ── SUPABASE ──────────────────────────────────────────────────
 const SB_URL='https://ylomogxjzrnzfvcgtoxa.supabase.co';
@@ -263,6 +282,8 @@ async function sbFetch(path,method='GET',body=null){
   const txt=await res.text();return txt?JSON.parse(txt):null;
 }
 async function sbSave(chave,valor){try{await sbFetch('gamificacao?on_conflict=chave','POST',{chave,valor,updated_at:new Date().toISOString()});}catch(e){console.warn('sbSave:',e.message);}}
+// Leitura que avisa quando falha: usar antes de regravar uma tabela inteira, para nunca apagar o que não foi lido.
+async function sbLoadCerto(chave){const r=await sbFetch(`gamificacao?chave=eq.${chave}&select=valor`);return r&&r[0]?r[0].valor:null;}
 async function sbLoad(chave){try{const r=await sbFetch(`gamificacao?chave=eq.${chave}&select=valor`);return r&&r[0]?r[0].valor:null;}catch(e){return null;}}
 
 // ── TINY PROXY ───────────────────────────────────────────────
@@ -334,9 +355,18 @@ function saveMonth(month){
   sbSave(key,S.meses[month]);return movidos;
 }
 function saveConfig(){localStorage.setItem('fin_config',JSON.stringify(S.config));sbSave('fin_config',S.config);}
-function saveRevCache(month,val){const k='fin_rev2_'+month;localStorage.setItem(k,JSON.stringify(val));sbSave(k,val);}
+// De dezembro/2026 em diante guarda também quando a receita foi buscada, para o mês encerrado ser conferido na virada.
+const AUTO_DESDE='2026-12',S_revEm={};
+function saveRevCache(month,val){
+  const k='fin_rev2_'+month;localStorage.setItem(k,JSON.stringify(val));sbSave(k,val);
+  if(month>=AUTO_DESDE){S_revEm[month]=new Date().toISOString();sbSave('fin_rev2em_'+month,S_revEm[month]);}
+}
 async function loadRevCache(month){
   const k='fin_rev2_'+month,v=localStorage.getItem(k);
+  if(month>=AUTO_DESDE){ // o banco vale mais que a cópia deste computador, que pode ser antiga
+    const[b,em]=await Promise.all([sbLoad(k),sbLoad('fin_rev2em_'+month)]);
+    if(b!==null){S.revenue[month]=+b;S_revEm[month]=em;localStorage.setItem(k,JSON.stringify(+b));return true;}
+  }
   if(v!==null){S.revenue[month]=JSON.parse(v);return true;}
   const sbVal=await sbLoad(k);
   if(sbVal!==null){S.revenue[month]=+sbVal;localStorage.setItem(k,JSON.stringify(+sbVal));return true;}
@@ -361,8 +391,13 @@ function saveVendas(month){const k='fin_vendas_'+month;localStorage.setItem(k,JS
 // Busca no Olist, pedido a pedido (somente leitura): frete cobrado e custo dos produtos vendidos (CMV).
 // Custo = preco_custo do cadastro do produto. Produtos sem custo ficam marcados e o DRE estima com cmv_pct.
 let freteBusy=false,custoCache=null;
-async function buscarFreteOlist(){
+// auto = disparada ao abrir o site: aproveita os pedidos já lidos neste computador que não mudaram de situação nem de valor,
+// então uma busca interrompida continua de onde parou. O botão sempre lê tudo de novo.
+async function buscarFreteOlist(auto){
   if(freteBusy)return;freteBusy=true;
+  const ck='lk_pedidos_'+S.month;let lidos={};
+  if(auto===true)try{lidos=JSON.parse(localStorage.getItem(ck)||'{}');}catch(e){}
+  const guardar=()=>{try{Object.keys(localStorage).filter(k=>k.startsWith('lk_pedidos_')&&k!==ck).forEach(k=>localStorage.removeItem(k));localStorage.setItem(ck,JSON.stringify(lidos));}catch(e){}};
   const month=S.month,[y,mm]=month.split('-'),dim=new Date(y,mm,0).getDate();
   const st=document.getElementById('syncStatus');
   const chamar=async(ep,p)=>{for(let a=0;;a++){const d=await tinyFetch(ep,p);const r=d.retorno||{};if(r.status==='OK'||String(r.codigo_erro)==='20')return r;if(a>=6)throw new Error(r.erros?.[0]?.erro||'Tiny');await new Promise(ok=>setTimeout(ok,15000));}};
@@ -371,24 +406,33 @@ async function buscarFreteOlist(){
     while(true){
       st.innerHTML='<span class="spinner"></span> Listando pedidos...';
       const r=await chamar('pedidos.pesquisa.php',{dataInicial:`01/${mm}/${y}`,dataFinal:`${dim}/${mm}/${y}`,pagina:page});
-      ids.push(...(r.pedidos||[]).map(p=>p.pedido).filter(p=>!REV_EXCLUDE.has(p.situacao)).map(p=>p.id));
+      ids.push(...(r.pedidos||[]).map(p=>p.pedido).filter(p=>!REV_EXCLUDE.has(p.situacao)));
       if(page>=parseInt(r.numero_paginas||1))break;page++;
     }
     let frete=0;const itens=[];
     for(let i=0;i<ids.length;i++){
       st.innerHTML=`<span class="spinner"></span> Pedidos no Olist ${i+1}/${ids.length}`;
-      const p=(await chamar('pedido.obter.php',{id:ids[i]})).pedido||{};frete+=parseFloat(p.valor_frete||0);
-      (p.itens||[]).forEach(x=>{const it=x.item||x;itens.push({id:String(it.id_produto),q:parseFloat(it.quantidade||0),v:parseFloat(it.valor_unitario||0),n:it.descricao||''});});
+      const {id,situacao,valor}=ids[i],marca=situacao+'|'+valor;
+      if(!lidos[id]||lidos[id].m!==marca){
+        const p=(await chamar('pedido.obter.php',{id})).pedido||{};
+        lidos[id]={m:marca,f:parseFloat(p.valor_frete||0),i:(p.itens||[]).map(x=>{const it=x.item||x;return{id:String(it.id_produto),q:parseFloat(it.quantidade||0),v:parseFloat(it.valor_unitario||0),n:it.descricao||''};})};
+        if(i%20===19)guardar();
+      }
+      frete+=lidos[id].f;itens.push(...lidos[id].i);
     }
-    if(!custoCache)custoCache=(await sbLoad('fin_produtos_custo'))||{};
-    const faltam=[...new Set(itens.map(x=>x.id))].filter(id=>!custoCache[id]||!(custoCache[id].c>0));
+    guardar();
+    custoCache=(await sbLoadCerto('fin_produtos_custo'))||{};
+    // Relê antes de gravar e só completa produto sem custo: não troca um custo já cadastrado.
+    const novos={},saveCustos=async()=>{const t=(await sbLoadCerto('fin_produtos_custo'))||{};Object.entries(novos).forEach(([id,c])=>{if(!t[id]||!(t[id].c>0))t[id]=c;});await sbFetch('gamificacao?on_conflict=chave','POST',{chave:'fin_produtos_custo',valor:t,updated_at:new Date().toISOString()});custoCache=t;};
+    const recente=c=>auto===true&&c&&Date.now()-new Date(c.em||0)<3*864e5; // sem custo há menos de 3 dias: não pergunta de novo sozinho
+    const faltam=[...new Set(itens.map(x=>x.id))].filter(id=>(!custoCache[id]||!(custoCache[id].c>0))&&!recente(custoCache[id]));
     for(let i=0;i<faltam.length;i++){
       st.innerHTML=`<span class="spinner"></span> Custo dos produtos ${i+1}/${faltam.length}`;
       const pr=(await chamar('produto.obter.php',{id:faltam[i]})).produto||{};
-      custoCache[faltam[i]]={c:parseFloat(pr.preco_custo||0),n:pr.nome||'',em:new Date().toISOString().slice(0,10)};
-      if(i%25===24)sbSave('fin_produtos_custo',custoCache);
+      novos[faltam[i]]={c:parseFloat(pr.preco_custo||0),n:pr.nome||'',em:new Date().toISOString().slice(0,10)};
+      if(i%25===24)await saveCustos();
     }
-    if(faltam.length)sbSave('fin_produtos_custo',custoCache);
+    if(faltam.length)await saveCustos();
     S.vendas[month]={...(S.vendas[month]||{}),frete_cobrado:Math.round(frete*100)/100,pedidos:ids.length,cmv:DRE.cmvDeItens(itens,custoCache),atualizado_em:new Date().toISOString()};
     saveVendas(month);st.textContent='Frete e CMV atualizados ✓';if(S.month===month)renderDRE();
   }catch(e){st.textContent='Erro: '+e.message;}
@@ -420,7 +464,14 @@ async function importar(tipo,input){
 function removerImport(tipo){const m=getMes(S.month);if(m.taxas_import){delete m.taxas_import[tipo];saveMonth(S.month);renderDRE();}}
 
 function isFuture(month){return month>todayMonth();}
-function revStale(month){return !isFuture(month)&&(S.revenue[month]==null||month===todayMonth());}
+// Mês encerrado continua sendo atualizado até o dia 5 do mês seguinte; depois disso, só pelo botão.
+function fechaEm(month){const[y,m]=month.split('-').map(Number);return new Date(y,m,6);}
+function revStale(month){return !isFuture(month)&&(S.revenue[month]==null||month===todayMonth()||(month>=AUTO_DESDE&&!(new Date(S_revEm[month]||0)>=fechaEm(month))));}
+function vendasStale(month){
+  if(isFuture(month)||month<AUTO_DESDE)return false;
+  const em=new Date((S.vendas[month]||{}).atualizado_em||0);
+  return em<fechaEm(month)&&Date.now()-em>20*3600e3; // no máximo uma vez por dia
+}
 
 // ── NAVEGAÇÃO ────────────────────────────────────────────────
 function changeMonth(dir){
@@ -489,7 +540,8 @@ function copyFromPrev(prev,cur){
   const p=S.meses[prev];if(!p)return;
   const m=mesPadrao();
   m.folha=(p.folha||[]).map(e=>({...e,comissao:0,ferias:0}));
-  ['ocupacao','utilidades','encargos','contabilidade','sistemas'].forEach(k=>{m[k]=(p[k]||[]).map(x=>({...x}));});
+  // "copiado" permite trocar o valor antigo pelo real quando o extrato for importado
+  ['ocupacao','utilidades','encargos','contabilidade','sistemas'].forEach(k=>{m[k]=(p[k]||[]).map(({ext,n,...x})=>{if(x.origem==='extrato')delete x.origem;return{...x,copiado:true};});});
   S.meses[cur]=m;saveMonth(cur);renderDRE();
 }
 
@@ -567,6 +619,7 @@ function renderDRE(){
 <div class="copy-prev-bar"><span>Copiar equipe e custos fixos de ${monthLabel(prev)}?</span>
 <button onclick="copyFromPrev('${prev}','${month}')">📋 Copiar</button></div>`:'';
   const m=getMes(month),r=calc(month),base=r.recBruta,cfg=S.config;
+  renderExtratos(m);
   let h='';
 
   h+=bannerImpostos();
@@ -689,7 +742,7 @@ ${fixedRow(`Provisão de 13º e férias — ${cfg.provisao_pct}% dos salários (
   h+=listSection('cartao_antecipado',base,r.cartaoAntecipado,'','Parte da fatura do mês seguinte paga neste mês. Entra no resultado do mês em que a fatura vence.');
   const fila=m.a_confirmar||[];
   h+=section('a_confirmar',L.a_confirmar.icon,L.a_confirmar.label,r.aConfirmar,base,
-    fila.map((x,i)=>`<div class="fila-row${x.origem==='cartao'?' cartao':''}"><span class="l">${x.label?esc(x.label):`<input class="lbl" placeholder="Descrição" onchange="updateItem('a_confirmar',${i},'label',this.value)">`}${x.origem==='cartao'?'<span class="tag-c">💳 fatura</span>':''}</span>${x.value?`<strong>${BRL(+x.value)}</strong>`:`<input class="val" type="number" step="0.01" placeholder="0,00" style="width:100px" onchange="updateItem('a_confirmar',${i},'value',this.value)">`}<button onclick="aprovar(${i},'caixa_pessoal')">👤 É pessoal</button><button onclick="aprovar(${i},'admin')">🏢 É da empresa</button></div>`).join('')+
+    fila.map((x,i)=>x.mov?filaExtrato(x,m):`<div class="fila-row${x.origem==='cartao'?' cartao':''}"><span class="l">${x.label?esc(x.label):`<input class="lbl" placeholder="Descrição" onchange="updateItem('a_confirmar',${i},'label',this.value)">`}${x.origem==='cartao'?'<span class="tag-c">💳 fatura</span>':''}</span>${x.value?`<strong>${BRL(+x.value)}</strong>`:`<input class="val" type="number" step="0.01" placeholder="0,00" style="width:100px" onchange="updateItem('a_confirmar',${i},'value',this.value)">`}<button onclick="aprovar(${i},'caixa_pessoal')">👤 É pessoal</button><button onclick="aprovar(${i},'admin')">🏢 É da empresa</button></div>`).join('')+
     `<div class="dre-add-btn" onclick="addItem('a_confirmar')">+ Adicionar à fila</div>`+'<div class="hint">💡 Enquanto não for confirmado, conta como saída de caixa (provável despesa pessoal) e fica fora do resultado. "É da empresa" leva para Administrativo (bloco 2).</div>',
     fila.length?`<span class="badge est">${fila.length} pendente${fila.length>1?'s':''}</span>`:'');
   const resumo=r.pessoas.length?`<table class="mini-t"><thead><tr><th>Pessoa</th><th>Retirado</th><th>Pró-labore</th><th>Acima do pró-labore</th></tr></thead><tbody>
@@ -709,6 +762,118 @@ ${r.pessoas.map(p=>`<tr><td>${esc(p.pessoa)}</td><td>${BRL(p.retirado)}</td><td>
   h+=subtotal('= Sobra de caixa do mês',r.sobraCaixa,base,true);
 
   document.getElementById('dreContent').innerHTML=h;
+}
+
+// ── EXTRATO DO BANCO E COMPROVANTES ──────────────────────────
+// Os arquivos são lidos aqui no navegador e não saem do computador. Só o resultado classificado é gravado,
+// e só com o login ativo: o banco ainda aceita acesso público.
+const LOGIN_ATIVO=false;
+let EX=null,exMsg='',regrasExt=null;
+async function loadRegras(){regrasExt=(await sbLoad('fin_regras_extrato'))||regrasExt||[];return regrasExt;}
+async function linhasPDF(buf){
+  const pdf=await import('/vendor/pdfjs/pdf.min.mjs');pdf.GlobalWorkerOptions.workerSrc='/vendor/pdfjs/pdf.worker.min.mjs';
+  const d=await pdf.getDocument({data:buf,isEvalSupported:false,verbosity:0}).promise,o=[];
+  for(let i=1;i<=Math.min(d.numPages,60);i++)o.push(...EXT.linhasDePDF((await(await d.getPage(i)).getTextContent()).items));
+  await d.destroy();return o;
+}
+async function importarExtratos(input){
+  const files=[...input.files];input.value='';if(!files.length)return;
+  const month=S.month,m=getMes(month);
+  if(!EX||EX.mes!==month)EX={mes:month,extratos:[],comps:[],caixa:[],ilegiveis:[],erros:[]};
+  for(let i=0;i<files.length;i++){
+    const f=files[i];exMsg=`<span class="spinner"></span> Lendo arquivo ${i+1} de ${files.length}...`;renderExtratos(m);
+    try{
+      const buf=await f.arrayBuffer();
+      if(/\.ofx$/i.test(f.name)){EX.extratos.push(EXT.parseOFX(EXT.decodifica(buf)));continue;}
+      const l=await linhasPDF(buf),cx=EXT.parseCaixaPDF(l),cp=cx?null:EXT.parseComprovante(l);
+      if(cx){const ja=new Set(EX.caixa.map(c=>c.doc+'|'+c.valor));EX.caixa.push(...cx.filter(c=>!ja.has(c.doc+'|'+c.valor)));}
+      else if(cp){if(!EX.comps.some(c=>c.id===cp.id))EX.comps.push(cp);}
+      else EX.ilegiveis.push(f.name);
+    }catch(e){EX.erros.push(f.name+': '+e.message);}
+  }
+  await loadRegras();exMsg='';
+  if(!EX.extratos.length&&(EX.comps.length||EX.caixa.length)&&(m.a_confirmar||[]).some(x=>x.mov)){
+    const r=EXT.reprocessaFila(m,month,EX.comps,EX.caixa,regrasExt);EX=null;
+    exMsg=`Comprovantes lidos: ${r.nomes} nome${r.nomes===1?'':'s'} encontrado${r.nomes===1?'':'s'}, ${r.lancados} lançamento${r.lancados===1?'':'s'} saíram da fila.`;saveMonth(month);
+  }
+  if(S.month===month)renderDRE();
+}
+function cancelarExtratos(){EX=null;exMsg='';renderDRE();}
+function lancarExtratos(){
+  if(!LOGIN_ATIVO||!EX)return;
+  const m=getMes(EX.mes),pv=EXT.previa(m,EX.mes,EX.extratos,EX.comps,EX.caixa,regrasExt);
+  EXT.lancar(m,pv,pv.conflitos.map((c,i)=>!!document.getElementById('ext-c-'+i)?.checked));
+  const n=pv.movs.filter(x=>x.fila).length;exMsg=n?`Lançado. ${n} ${n>1?'ficaram':'ficou'} na fila "A confirmar", no bloco 3.`:'Lançado. Nada ficou pendente.';
+  const mes=EX.mes;EX=null;expanded.add('a_confirmar');saveMonth(mes);renderDRE();
+}
+function desfazerExtrato(cta){
+  if(!confirm('Tirar do mês tudo o que veio de '+cta+'? O que foi lançado à mão não muda.'))return;
+  EXT.desfazer(getMes(S.month),cta);exMsg='';saveMonth(S.month);renderDRE();
+}
+const nomeDestino=d=>d==='ignorar'?'Não entra no DRE':d==='devolucoes'?'Devoluções':d==='folha'?'Folha':L[d]?L[d].label:'Sem sugestão';
+function renderExtratos(m){
+  const el=document.getElementById('extBar'),month=S.month;
+  if(month<EXT.DESDE||isFuture(month)){el.innerHTML='';return;}
+  const res=Object.entries(EXT.resumo(m)),soma=a=>a.reduce((s,x)=>s+x.v,0),pl=(n,s,p)=>`${n} ${n===1?s:p}`;
+  let h=`<div class="ext"><div class="ext-top"><div><strong>Extratos do banco</strong><div class="ext-s">Escolha de uma vez o OFX de cada conta, os comprovantes em PDF do Bradesco e o extrato em PDF da Caixa.</div></div><button class="ext-b" onclick="document.getElementById('upExt').click()">📥 ${EX||res.length?'Adicionar arquivos':'Importar arquivos'}</button></div>`;
+  if(exMsg)h+=`<div class="ext-s">${exMsg}</div>`;
+  if(res.length)h+=`<table class="mini-t"><thead><tr><th>Conta importada</th><th>Até</th><th>Saídas</th><th>No DRE</th><th>Fora do DRE</th><th>Na fila</th><th></th></tr></thead><tbody>${res.map(([c,x])=>`<tr><td>${esc(c)}</td><td>${dataBR(x.ate).slice(0,5)}</td><td>${BRL(x.total)}</td><td>${BRL(x.lancado)}</td><td>${BRL(x.ignorado)}</td><td${x.nFila?' class="red"':''}>${x.nFila?`${x.nFila} · ${BRL(x.fila)}`:'—'}</td><td><a href="#" onclick="desfazerExtrato('${esc(c)}');return false">desfazer</a></td></tr>`).join('')}</tbody></table>`;
+  if(EX&&EX.mes===month&&!exMsg.includes('spinner')){
+    const pv=EXT.previa(m,month,EX.extratos,EX.comps,EX.caixa,regrasExt),ig=pv.movs.filter(x=>!x.fila&&x.d==='ignorar'),fi=pv.movs.filter(x=>x.fila),au=pv.movs.filter(x=>!x.fila&&x.d!=='ignorar');
+    const semNome=fi.filter(x=>!x.nome).length,por={};au.forEach(x=>{const k=x.d+'|'+x.l;(por[k]=por[k]||{d:x.d,l:x.l,n:0,v:0}).n++;por[k].v+=x.v;});
+    const lista=a=>`<table class="mini-t"><tbody>${a.map(x=>`<tr><td>${dataBR(x.dt).slice(0,5)} · ${esc(x.nome||'Boleto sem nome')}<div class="ext-s">${esc(x.fila||x.l)}</div></td><td>${BRL(x.v)}</td></tr>`).join('')}</tbody></table>`;
+    if(!pv.movs.length)h+=`<div class="ext-av">${EX.extratos.length?(pv.repetidos?'Todos os lançamentos destes arquivos já foram importados.':`Nenhuma saída de ${monthLabel(month).toLowerCase()} nestes arquivos.`):'Falta o OFX da conta. Os comprovantes só completam os nomes do extrato.'}</div>`;
+    else{
+      h+=`<div class="ext-t">Prévia — nada foi gravado ainda</div><div class="ext-k"><div><b>${au.length}</b> entram no DRE<span>${BRL(soma(au))}</span></div><div><b>${fi.length}</b> precisam de você<span>${BRL(soma(fi))}</span></div><div><b>${ig.length}</b> não entram no DRE<span>${BRL(soma(ig))}</span></div></div>`;
+      h+=`<div class="ext-s">${pv.contas.map(c=>`${esc(c.nome)}: ${pl(c.saidas,'saída','saídas')}, ${BRL(c.total)}`).join(' · ')}${pv.repetidos?` · ${pl(pv.repetidos,'já importada','já importadas')}`:''}${pv.foraDoMes?` · ${pl(pv.foraDoMes,'lançamento de outro mês ignorado','lançamentos de outros meses ignorados')}`:''}${pv.comprovantes?` · ${pl(pv.comprovantes,'comprovante lido','comprovantes lidos')}${pv.sobraram?`, ${pv.sobraram} sem par no extrato`:''}`:''}</div>`;
+      if(semNome)h+=`<div class="ext-av">${pl(semNome,'boleto está sem nome','boletos estão sem nome')} no extrato. Adicione os comprovantes em PDF para o sistema descobrir de quem são.</div>`;
+      if(pv.conflitos.length)h+=`<div class="ext-t">Já existe um lançamento parecido. Trocar pelo do extrato?</div>${pv.conflitos.map((c,i)=>`<label class="ext-c"><input type="checkbox" id="ext-c-${i}"${c.trocar?' checked':''}> ${esc(L[c.d].label)}: ${esc(c.label)} — ${BRL(c.value)}</label>`).join('')}`;
+      h+=`<details><summary>O que entra no DRE</summary><table class="mini-t"><tbody>${Object.values(por).sort((a,b)=>b.v-a.v).map(x=>`<tr><td>${esc(x.l)}<div class="ext-s">${esc(nomeDestino(x.d))} · ${pl(x.n,'pagamento','pagamentos')}</div></td><td>${BRL(x.v)}</td></tr>`).join('')}</tbody></table></details>`;
+      if(fi.length)h+=`<details><summary>O que precisa de você</summary>${lista(fi)}</details>`;
+      if(ig.length)h+=`<details><summary>O que não entra no DRE</summary>${lista(ig)}</details>`;
+      if(!LOGIN_ATIVO)h+=`<div class="ext-av"><strong>Ainda não dá para gravar.</strong> O sistema está sem senha, e estes dados ficariam abertos na internet. O botão libera quando o login for ativado.</div>`;
+    }
+    if(EX.ilegiveis.length)h+=`<div class="ext-s">Não reconheci: ${EX.ilegiveis.map(esc).join(', ')}. Comprovante do Itaú não faz falta: o extrato do Itaú já traz o nome.</div>`;
+    if(EX.erros.length)h+=`<div class="ext-av">${EX.erros.map(esc).join('<br>')}</div>`;
+    h+=`<div class="ext-f">${pv.movs.length?`<button class="ext-b" onclick="lancarExtratos()"${LOGIN_ATIVO?'':' disabled'}>Lançar no DRE</button>`:''}<button class="rev-sync-btn" onclick="cancelarExtratos()">Cancelar</button></div>`;
+  }
+  el.innerHTML=h+'</div>';
+}
+// Fila: cada saída que o sistema não soube classificar sozinho
+const titulo=s=>String(s||'').toLowerCase().replace(/(^|\s)(\S)/g,(a,b,c)=>b+c.toUpperCase());
+function opcoesFila(mv,m){
+  const g=[],l=k=>({t:L[k].label,d:k}),nomes=(m.folha||[]).map(e=>e.name).filter(Boolean);
+  const daFolha=n=>[{t:n+' — comissão',d:'folha',l:n,c:'comissao'},{t:n+' — 13º ou férias',d:'folha',l:n,c:'ferias'}];
+  const jaFolha={t:'Salário, VT ou adiantamento (já está na folha)',d:'ignorar',l:'Salário, VT ou adiantamento — já está na folha'};
+  if(mv.d==='folha')g.push([mv.l,[...daFolha(mv.l),jaFolha]]);
+  g.push(['Operação',[l('compras_mercadoria'),l('frete_compra'),l('frete_pago'),l('embalagens'),{...l('trafego'),x:{com_imposto:true}},{...l('taxa_cartao'),x:{cobranca_a_parte:true}},l('rt'),l('com_eletricistas'),{t:'Devolução ou reembolso a cliente',d:'devolucoes'}]]);
+  g.push(['Empresa',[...DRE.FIXOS.map(l),l('juros_tarifas'),l('nao_recorrentes'),l('cartao_faturas')]]);
+  g.push(['Retirada',[...DRE.TITULARES,'Família'].map(p=>({t:'Retirada — '+p,d:'caixa_pessoal',p}))]);
+  g.push(['Outras saídas de caixa',['parcelamentos','emprestimos','consorcios','cartao_antecipado','caixa_outros'].map(l)]);
+  if(mv.d!=='folha')g.push(['Colaborador',[jaFolha,...nomes.flatMap(daFolha)]]);
+  g.push(['Fora do DRE',[{t:'Não entra no DRE (transferência ou já lançado)',d:'ignorar',l:'Marcado como fora do DRE'}]]);
+  return g;
+}
+function filaExtrato(x,m){
+  const mv=x.mov;let i=-1;
+  return `<div class="fila-row ext-fila"><span class="l">${esc(x.label)}<div class="ext-s">${esc(mv.fila||'')}</div></span><strong>${BRL(+x.value)}</strong>
+  <select id="fx-${mv.id}"><option value="">Escolha…</option>${opcoesFila(mv,m).map(([g,os])=>`<optgroup label="${esc(g)}">${os.map(o=>{i++;return `<option value="${i}"${mv.d&&mv.d!=='folha'&&o.d===mv.d&&(o.p||'')===(mv.p||'')?' selected':''}>${esc(o.t)}</option>`;}).join('')}</optgroup>`).join('')}</select>
+  ${mv.novo&&mv.k?`<label class="ext-s"><input type="checkbox" id="fl-${mv.id}" checked> lembrar</label>`:''}<button onclick="confirmarFila('${mv.id}')">Confirmar</button></div>`;
+}
+async function confirmarFila(id){
+  const month=S.month,m=getMes(month),x=(m.a_confirmar||[]).find(x=>x.mov&&x.mov.id===id);if(!x)return;
+  const mv=x.mov,v=document.getElementById('fx-'+id).value;if(v==='')return;
+  const o=opcoesFila(mv,m).flatMap(([,os])=>os)[+v],mesma=o.d===mv.d&&(o.p||'')===(mv.p||'');
+  const lembrar=!!document.getElementById('fl-'+id)?.checked&&o.d!=='devolucoes';
+  const esc_={d:o.d,l:o.l||(mesma&&mv.l)||titulo(mv.nome)||'Boleto sem nome',p:o.p,t:mesma?mv.t:undefined,c:o.c,x:o.x};
+  const err=EXT.classificarFila(m,id,esc_);if(err){alert(err);return;}
+  saveMonth(month);renderDRE();
+  if(lembrar){ // relê antes de gravar, para não apagar regra criada em outro computador
+    let rs;try{rs=(await sbLoadCerto('fin_regras_extrato'))||[];}catch(e){alert('Lançado, mas não consegui guardar a regra: o banco não respondeu.');return;}
+    rs=rs.filter(r=>!(r.k===mv.k&&r.v==null));
+    rs.push(JSON.parse(JSON.stringify({k:mv.k,d:esc_.d,l:esc_.d==='folha'?o.l:esc_.l,p:o.p,x:o.x,em:hojeISO()})));regrasExt=rs;sbSave('fin_regras_extrato',rs);
+    if(EXT.reprocessaFila(m,month,[],[],rs).lancados){saveMonth(month);if(S.month===month)renderDRE();}
+  }
 }
 
 // ── VISÃO ANUAL ──────────────────────────────────────────────
@@ -870,7 +1035,8 @@ async function renderMonth(){
   await Promise.all([loadRevCache(month),loadMonth(month),loadMonth(prevMonthOf(month)),loadVendas(month),loadImpostos()]);
   if(S.month!==month)return; // usuário já trocou de mês
   renderActive();
-  if(revStale(month))syncRevenue();
+  if(revStale(month))await syncRevenue();
+  if(S.month===month&&vendasStale(month))buscarFreteOlist(true);
 }
 function renderActive(){
   const tab=document.querySelector('.tab.active')?.id?.replace('tab-','');
